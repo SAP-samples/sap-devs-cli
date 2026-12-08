@@ -51,7 +51,6 @@ func startApp(srv *Server) error {
 		Name:   "sap-devs Config",
 		Width:  520,
 		Height: 700,
-		URL:    srv.ConfigURL(),
 		Hidden: true,
 	})
 

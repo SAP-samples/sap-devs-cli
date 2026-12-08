@@ -208,16 +208,36 @@ func sapDevsBinary() string {
 	if runtime.GOOS == "windows" {
 		name = "sap-devs.exe"
 	}
-	if self, err := os.Executable(); err == nil {
+	self, selfErr := os.Executable()
+	if selfErr == nil {
 		sibling := filepath.Join(filepath.Dir(self), name)
-		if _, err := os.Stat(sibling); err == nil {
-			return sibling
+		if !isSameExecutable(self, sibling) {
+			if _, err := os.Stat(sibling); err == nil {
+				return sibling
+			}
 		}
 	}
 	if path, err := exec.LookPath(name); err == nil {
-		return path
+		if selfErr != nil || !isSameExecutable(self, path) {
+			return path
+		}
 	}
 	return name
+}
+
+func isSameExecutable(selfPath, candidatePath string) bool {
+	if selfPath == "" || candidatePath == "" {
+		return false
+	}
+	if filepath.Clean(selfPath) == filepath.Clean(candidatePath) {
+		return true
+	}
+	selfInfo, err1 := os.Stat(selfPath)
+	candInfo, err2 := os.Stat(candidatePath)
+	if err1 == nil && err2 == nil {
+		return os.SameFile(selfInfo, candInfo)
+	}
+	return false
 }
 
 func generateToken() (string, error) {
