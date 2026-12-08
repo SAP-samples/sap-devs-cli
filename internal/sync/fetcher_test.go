@@ -9,9 +9,9 @@ import (
 	"path/filepath"
 	"testing"
 
+	sapSync "github.com/SAP-samples/sap-devs-cli/internal/sync"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-	sapSync "github.com/SAP-samples/sap-devs-cli/internal/sync"
 )
 
 func TestFetcher_DownloadsAndExtractsZip(t *testing.T) {
@@ -116,4 +116,36 @@ func TestFetcher_NoAuthHeaderWhenTokenEmpty(t *testing.T) {
 	dest := t.TempDir()
 	require.NoError(t, sapSync.FetchArchive(srv.URL, dest, ""))
 	assert.Equal(t, "", gotAuth)
+}
+
+func TestFetcher_RetriesWithoutTokenOn404Or401(t *testing.T) {
+	var authHeaders []string
+	buf := new(bytes.Buffer)
+	w := zip.NewWriter(buf)
+	f, _ := w.Create("repo-main/content/pack.yaml")
+	f.Write([]byte("id: test\n"))
+	w.Close()
+
+	// Simulates GitHub codeload returning 404 when a stale/GHE/wrong-scope token is sent
+	// for a public repository, but succeeding on unauthenticated retry.
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		auth := r.Header.Get("Authorization")
+		authHeaders = append(authHeaders, auth)
+		if auth != "" {
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
+		w.Header().Set("Content-Type", "application/zip")
+		w.Write(buf.Bytes())
+	}))
+	defer srv.Close()
+
+	dest := t.TempDir()
+	err := sapSync.FetchArchive(srv.URL, dest, "stale-or-ghe-token")
+	require.NoError(t, err)
+	assert.Equal(t, []string{"token stale-or-ghe-token", ""}, authHeaders)
+
+	data, err := os.ReadFile(filepath.Join(dest, "content", "pack.yaml"))
+	require.NoError(t, err)
+	assert.Contains(t, string(data), "id: test")
 }

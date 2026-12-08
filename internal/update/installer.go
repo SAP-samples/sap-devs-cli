@@ -113,16 +113,26 @@ func Install(repoURL string, release *Release, token string) error {
 
 func httpGet(url, token string) ([]byte, error) {
 	client := &http.Client{Timeout: 300 * time.Second}
-	req, err := http.NewRequest("GET", url, nil)
+	doReq := func(tok string) (*http.Response, error) {
+		req, err := http.NewRequest("GET", url, nil)
+		if err != nil {
+			return nil, err
+		}
+		if tok != "" {
+			req.Header.Set("Authorization", "Bearer "+tok)
+		}
+		return client.Do(req)
+	}
+	resp, err := doReq(token)
 	if err != nil {
 		return nil, err
 	}
-	if token != "" {
-		req.Header.Set("Authorization", "Bearer "+token)
-	}
-	resp, err := client.Do(req)
-	if err != nil {
-		return nil, err
+	if token != "" && (resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden || resp.StatusCode == http.StatusNotFound) {
+		resp.Body.Close()
+		resp, err = doReq("")
+		if err != nil {
+			return nil, err
+		}
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
