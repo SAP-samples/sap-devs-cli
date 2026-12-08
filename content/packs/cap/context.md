@@ -38,16 +38,16 @@ service CatalogService @(path:'/browse') {
 ```
 
 <!-- verbosity:detail -->
-### Preparing for CAP 10 (June 2026)
+#### Preparing for CAP 10 (June 2026)
 
 CAP 10 ships in **June 2026**. Use the April–June 2026 window to test new defaults via feature flags and migrate before enforcement.
 
-#### Runtime requirements
+##### Runtime requirements
 
 - Node.js minimum becomes **22** (recommend 24 LTS); native `node:sqlite` replaces `better-sqlite3` as the default driver.
 - CAP Java 5 supports Spring Boot 4 — review the [Java 4→5 migration guide](https://cap.cloud.sap/docs/java/migration#four-to-five).
 
-#### Flags whose defaults change in CAP 10
+##### Flags whose defaults change in CAP 10
 
 Update code or set the flag explicitly:
 
@@ -56,7 +56,7 @@ Update code or set the flag explicitly:
 - `compat_texts_entities` (now `false`) — generated `.texts` entries removed
 - `legacyLocking` (now `false`) — outbox no longer holds long-lived DB locks
 
-#### Flags removed entirely in CAP 10
+##### Flags removed entirely in CAP 10
 
 Code must change — flags are ignored if set:
 
@@ -66,15 +66,15 @@ Code must change — flags are ignored if set:
 - `compat_assert_not_null` — error code changed from `ASSERT_MANDATORY` to `ASSERT_NOT_NULL`
 - `calc_elements` — calculated elements are supported for drafts unconditionally
 
-#### Java protocol default change (breaking)
+##### Java protocol default change (breaking)
 
 Application Services now serve only `odata-v2`, `odata-v4`, and `odata-x4`. Annotate services explicitly or set `cds.protocols.defaults` in `application.yaml` (use `["*"]` to restore previous behavior).
 
-#### CDS / compiler 6.5+
+##### CDS / compiler 6.5+
 
 `@restrict`, `@requires`, `@ams` on non-existent targets are now compile **errors**, not warnings. `@assert:` constraints emit specific error codes.
 
-#### Quick audit
+##### Quick audit
 
 Scan your project for affected flags:
 
@@ -83,6 +83,6 @@ grep -rnE "ieee754compatible|compat_srv_getters|compat_texts_entities|legacyLock
   package.json .cdsrc*.* .env 2>/dev/null
 ```
 
-#### cds test 1.0
+##### cds test 1.0
 
 Vitest is the new primary runner (Jest/Mocha still compatible); Chai 6 is the assertion library; native `fetch()` replaces Axios for remote calls in dev (Cloud SDK still required for production BTP destinations).

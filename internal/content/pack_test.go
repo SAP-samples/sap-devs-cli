@@ -5,9 +5,9 @@ import (
 	"path/filepath"
 	"testing"
 
+	"github.com/SAP-samples/sap-devs-cli/internal/content"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-	"github.com/SAP-samples/sap-devs-cli/internal/content"
 )
 
 func TestLoadPack_ParsesAllFiles(t *testing.T) {
@@ -363,6 +363,42 @@ func TestLoadPack_ConstraintsLocaleVariant(t *testing.T) {
 	p, err = content.LoadPack(dir, "en")
 	require.NoError(t, err)
 	assert.Equal(t, "English constraints", p.Constraints.Core)
+}
+
+func TestLoadPack_DoesNotLeakSectionWarningsOutsideDevMode(t *testing.T) {
+	t.Setenv("SAP_DEVS_DEV", "")
+	dir := t.TempDir()
+	yaml := "id: cap\nname: CAP\ndescription: CAP\ntags: []\nprofiles: []\nweight: 100\n"
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "pack.yaml"), []byte(yaml), 0644))
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "context.md"), []byte("## CAP\n\n### Custom Heading\nBody\n"), 0644))
+
+	stderr := captureStderr(func() {
+		_, err := content.LoadPack(dir, "")
+		require.NoError(t, err)
+	})
+	assert.Empty(t, stderr)
+}
+
+func TestAllOfficialPacks_HaveValidContextSections(t *testing.T) {
+	packsRoot := filepath.Join("..", "..", "content", "packs")
+	entries, err := os.ReadDir(packsRoot)
+	require.NoError(t, err)
+	for _, entry := range entries {
+		if !entry.IsDir() {
+			continue
+		}
+		packID := entry.Name()
+		for _, name := range []string{"context.md", "context.de.md"} {
+			data, err := os.ReadFile(filepath.Join(packsRoot, packID, name))
+			if err != nil {
+				continue
+			}
+			stderr := captureStderr(func() {
+				content.ValidateContextSections(packID, string(data))
+			})
+			assert.Empty(t, stderr, "pack %s (%s) should have no unrecognized or out-of-order H3 sections", packID, name)
+		}
+	}
 }
 
 func makeTempPack(t *testing.T, id, packYAML, contextMD, resourcesYAML, tipsMD string) string {
