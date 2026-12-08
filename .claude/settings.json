@@ -6,16 +6,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "if echo \"$CLAUDE_FILE_PATHS\" | grep -q '\\.go$'; then gofmt -w $CLAUDE_FILE_PATHS 2>/dev/null; fi"
-          }
-        ]
-      },
-      {
-        "matcher": "Edit|Write",
-        "hooks": [
-          {
-            "type": "command",
-            "command": "if echo \"$CLAUDE_FILE_PATHS\" | grep -q '\\.go$'; then cd d:/projects/sap-devs-cli && go vet ./... 2>&1 | head -20; fi"
+            "command": "f=$(jq -r '.tool_input.file_path // empty'); case \"$f\" in *.go) gofmt -w \"$f\" && cd \"${CLAUDE_PROJECT_DIR:-.}\" && go vet ./... 2>&1 | head -20 ;; esac"
           }
         ]
       }
