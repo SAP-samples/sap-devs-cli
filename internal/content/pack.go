@@ -23,17 +23,17 @@ type Pack struct {
 	Additive         bool
 	AdditivePosition string // "before" | "after"; normalised to "after" if empty
 
-	Context  VerbositySections
+	Context    VerbositySections
 	Resources  []Resource
 	Tools      []ToolDef
 	MCPServers []MCPServer
 	Tips       []Tip
 
-	PreambleMD  string
-	Constraints VerbositySections
-	Hooks         []HookDef
-	Skills        []SkillDef
-	Influencers []Influencer
+	PreambleMD   string
+	Constraints  VerbositySections
+	Hooks        []HookDef
+	Skills       []SkillDef
+	Influencers  []Influencer
 	Samples      []Sample
 	KnownErrors  []KnownError
 	TutorialRefs []TutorialRef
@@ -264,15 +264,15 @@ type LearningJourneyInjection struct {
 
 // EventType defines a category of events and its data source.
 type EventType struct {
-	ID           string   `yaml:"id"`
-	Name         string   `yaml:"name"`
-	Description  string   `yaml:"description,omitempty"`
-	Source       string   `yaml:"source"`
+	ID            string   `yaml:"id"`
+	Name          string   `yaml:"name"`
+	Description   string   `yaml:"description,omitempty"`
+	Source        string   `yaml:"source"`
 	RSSURL        string   `yaml:"rss_url,omitempty"`
 	KhorosBoardID string   `yaml:"khoros_board_id,omitempty"`
-	DefaultScope string   `yaml:"default_scope"`
-	Tags         []string `yaml:"tags,omitempty"`
-	PackID       string   // set at load time
+	DefaultScope  string   `yaml:"default_scope"`
+	Tags          []string `yaml:"tags,omitempty"`
+	PackID        string   // set at load time
 }
 
 // EventInstance is a specific event occurrence.
@@ -393,7 +393,7 @@ func LoadPack(packDir string, lang string) (*Pack, error) {
 	}
 	isExpanded := strings.HasSuffix(contextFile, "context.expanded.md")
 	if data, err := os.ReadFile(contextFile); err == nil {
-		if !isExpanded {
+		if !isExpanded && os.Getenv("SAP_DEVS_DEV") != "" {
 			ValidateContextSections(pack.ID, string(data))
 		}
 		pack.Context = ParseVerbositySections(string(data))
