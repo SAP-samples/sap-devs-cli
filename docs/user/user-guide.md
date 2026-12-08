@@ -81,6 +81,8 @@ Go to the [GitHub Releases page](https://github.com/SAP-samples/sap-devs-cli/rel
 | Linux | x64 | `sap-devs_<version>_linux_amd64.tar.gz` |
 | Linux | ARM64 | `sap-devs_<version>_linux_arm64.tar.gz` |
 
+> **Important:** Download `sap-devs_<version>_<os>_<arch>` (the CLI binary), **not** `sap-devs-tray_<version>_<os>_<arch>`. The `sap-devs-tray_*` archives contain the optional GUI system tray companion, which is installed and managed by the CLI via `sap-devs tray install`.
+
 ### Verify checksum (recommended)
 
 Download `checksums.txt` from the same release and verify:
