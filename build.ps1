@@ -5,7 +5,7 @@ $env:GOTMPDIR = $GoTmp
 $Version = git describe --tags --always --dirty 2>$null
 if (-not $Version) { $Version = "dev" }
 
-go build -ldflags "-X github.tools.sap/developer-relations/sap-devs-cli/cmd.Version=$Version" -o sap-devs.exe .
+go build -ldflags "-X github.com/SAP-samples/sap-devs-cli/cmd.Version=$Version" -o sap-devs.exe .
 if ($LASTEXITCODE -eq 0) {
     Write-Host "Build OK: sap-devs.exe ($Version)" -ForegroundColor Green
 } else {

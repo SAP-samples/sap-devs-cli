@@ -8,7 +8,7 @@ Ideas and planned features for `sap-devs`. These are not commitments or a roadma
 
 ### ~~Migrate to github.com/SAP-samples~~ DONE ✔️
 
-Repository migrated from `github.tools.sap/developer-relations/sap-devs-cli` to `github.com/SAP-samples/sap-devs-cli`. Full git history preserved. All import paths, runtime URLs, CI workflows, and documentation updated.
+Repository migrated to `github.com/SAP-samples/sap-devs-cli`. Full git history preserved. All import paths, runtime URLs, CI workflows, and documentation updated.
 
 ---
 
