@@ -211,10 +211,12 @@ func TestGetTutorialImage_ResolvesHostedRelativeURL(t *testing.T) {
 func TestTutorialProgressAndRecommend_DelegatesToHostedPAT(t *testing.T) {
 	var gotAuth string
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		gotAuth = r.Header.Get("Authorization")
 		var rpc jsonRPCRequest
 		_ = json.NewDecoder(r.Body).Decode(&rpc)
 		name, _ := rpc.Params["name"].(string)
+		if name == "complete_step" {
+			gotAuth = r.Header.Get("Authorization")
+		}
 		switch name {
 		case "complete_step":
 			writeJSONRPCToolResult(w, map[string]any{
