@@ -2,11 +2,12 @@ package mcpserver
 
 import (
 	"context"
+	"strings"
 
-	"github.com/mark3labs/mcp-go/mcp"
-	"github.com/mark3labs/mcp-go/server"
 	"github.com/SAP-samples/sap-devs-cli/internal/content"
 	"github.com/SAP-samples/sap-devs-cli/internal/videos"
+	"github.com/mark3labs/mcp-go/mcp"
+	"github.com/mark3labs/mcp-go/server"
 )
 
 func registerVideoTools(s *server.MCPServer, deps Deps) {
@@ -42,6 +43,38 @@ func searchVideosHandler(deps Deps) server.ToolHandlerFunc {
 		query := req.GetString("query", "")
 		source := req.GetString("source", "")
 		limit := clampLimit(req.GetInt("limit", 10), 10, 50)
+
+		if deps.HostedClient != nil && source == "" {
+			if hosted, err := deps.HostedClient.GetRecentVideos(ctx, 50); err == nil && len(hosted) > 0 {
+				qLower := strings.ToLower(strings.TrimSpace(query))
+				var matched []videoResult
+				for _, hv := range hosted {
+					if qLower != "" && !strings.Contains(strings.ToLower(hv.Title), qLower) {
+						continue
+					}
+					pub := hv.PublishedAt
+					if len(pub) >= 10 {
+						pub = pub[:10]
+					}
+					matched = append(matched, videoResult{
+						ID:        hv.VideoID,
+						Title:     hv.Title,
+						URL:       "https://www.youtube.com/watch?v=" + hv.VideoID,
+						Published: pub,
+					})
+				}
+				if query == "" || len(matched) > 0 {
+					total := len(matched)
+					if limit < total {
+						matched = matched[:limit]
+					}
+					if matched == nil {
+						matched = []videoResult{}
+					}
+					return wrapResults(matched, total, len(matched), "videos", query), nil
+				}
+			}
+		}
 
 		var allVids []content.Video
 		for _, p := range deps.Packs {

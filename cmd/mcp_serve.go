@@ -8,20 +8,23 @@ import (
 	"runtime"
 	"strings"
 
-	"github.com/mark3labs/mcp-go/server"
-	"github.com/spf13/cobra"
 	"github.com/SAP-samples/sap-devs-cli/internal/btpcli"
 	"github.com/SAP-samples/sap-devs-cli/internal/cfcli"
 	"github.com/SAP-samples/sap-devs-cli/internal/config"
 	"github.com/SAP-samples/sap-devs-cli/internal/content"
+	"github.com/SAP-samples/sap-devs-cli/internal/credentials"
 	"github.com/SAP-samples/sap-devs-cli/internal/i18n"
 	"github.com/SAP-samples/sap-devs-cli/internal/learning"
 	"github.com/SAP-samples/sap-devs-cli/internal/mcpserver"
 	"github.com/SAP-samples/sap-devs-cli/internal/tutorials"
 	"github.com/SAP-samples/sap-devs-cli/internal/xdg"
+	"github.com/mark3labs/mcp-go/server"
+	"github.com/spf13/cobra"
 )
 
 var mcpServeProfile string
+var mcpServeLocalOnly bool
+var mcpServeHostedURL string
 
 var mcpServeCmd = &cobra.Command{
 	Use:   "serve",
@@ -92,6 +95,24 @@ var mcpServeCmd = &cobra.Command{
 			btpClient = btpcli.NewClient(cliRunner, resolveBTPConfigPath())
 		}
 
+		cfg, _ := config.Load(paths.ConfigDir)
+		localOnly := mcpServeLocalOnly || (cfg != nil && cfg.MCP.LocalOnly) || isTruthyEnv("SAP_DEVS_MCP_LOCAL_ONLY")
+		var hostedClient *mcpserver.HostedClient
+		if !localOnly {
+			hostedURL := strings.TrimSpace(mcpServeHostedURL)
+			if hostedURL == "" {
+				hostedURL = strings.TrimSpace(os.Getenv("SAP_DEVS_MCP_URL"))
+			}
+			if hostedURL == "" && cfg != nil {
+				hostedURL = cfg.MCP.EffectiveHostedURL()
+			}
+			patToken := credentials.ResolveService(paths.ConfigDir, "mcp", []string{"SAP_DEVS_MCP_PAT", "SAP_DEVELOPERS_PAT"})
+			if patToken == "" {
+				patToken = credentials.ResolveService(paths.ConfigDir, "mcp-pat", nil)
+			}
+			hostedClient = mcpserver.NewHostedClient(hostedURL, patToken)
+		}
+
 		deps := mcpserver.Deps{
 			Packs:         packs,
 			Profile:       activeProfile,
@@ -105,6 +126,7 @@ var mcpServeCmd = &cobra.Command{
 			CFClient:      cfClient,
 			BTPClient:     btpClient,
 			CFConfigPath:  cfConfigPath,
+			HostedClient:  hostedClient,
 		}
 
 		s := mcpserver.NewServer(deps)
@@ -119,7 +141,14 @@ var mcpServeCmd = &cobra.Command{
 
 func init() {
 	mcpServeCmd.Flags().StringVar(&mcpServeProfile, "profile", "", "override active profile")
+	mcpServeCmd.Flags().BoolVar(&mcpServeLocalOnly, "local-only", false, "disable hosted developers.sap.com MCP delegation and use local cache only")
+	mcpServeCmd.Flags().StringVar(&mcpServeHostedURL, "hosted-url", "", "override hosted developers.sap.com MCP base URL")
 	mcpCmd.AddCommand(mcpServeCmd)
+}
+
+func isTruthyEnv(key string) bool {
+	v := strings.ToLower(strings.TrimSpace(os.Getenv(key)))
+	return v == "1" || v == "true" || v == "yes"
 }
 
 func resolveCFConfigPath() string {

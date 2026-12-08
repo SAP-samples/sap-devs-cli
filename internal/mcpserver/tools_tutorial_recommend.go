@@ -47,6 +47,12 @@ func recommendTutorialsHandler(deps Deps) server.ToolHandlerFunc {
 	return func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 		limit := clampLimit(req.GetInt("limit", 5), 5, 20)
 
+		if deps.HostedClient != nil && deps.HostedClient.HasAuth() {
+			if res, ok := recommendTutorialsHosted(ctx, deps, limit); ok {
+				return res, nil
+			}
+		}
+
 		var active []activeTutorialItem
 		all, err := tutorials.LoadProgress(deps.DataDir)
 		if err == nil {
@@ -119,4 +125,100 @@ func recommendTutorialsHandler(deps Deps) server.ToolHandlerFunc {
 		b, _ := json.Marshal(result)
 		return mcp.NewToolResultText(string(b)), nil
 	}
+}
+
+func recommendTutorialsHosted(ctx context.Context, deps Deps, limit int) (*mcp.CallToolResult, bool) {
+	recTuts, err := deps.HostedClient.GetMyRecommendedTutorials(ctx, limit)
+	if err != nil {
+		return nil, false
+	}
+
+	var active []activeTutorialItem
+	seen := make(map[string]bool)
+	if myTuts, merr := deps.HostedClient.GetMyTutorials(ctx, "in_progress", limit); merr == nil {
+		for _, t := range myTuts {
+			maxStep := 0
+			for _, s := range t.CompletedSteps {
+				if s > maxStep {
+					maxStep = s
+				}
+			}
+			curr := maxStep + 1
+			if t.TotalSteps > 0 && curr > t.TotalSteps {
+				curr = t.TotalSteps
+			}
+			title := t.Title
+			if title == "" {
+				title = t.Slug
+			}
+			active = append(active, activeTutorialItem{
+				Slug:         t.Slug,
+				Title:        title,
+				CurrentStep:  curr,
+				TotalSteps:   t.TotalSteps,
+				LastAccessed: t.LastActivityAt,
+			})
+			seen[t.Slug] = true
+		}
+	}
+
+	var recommended []recommendedTutorialItem
+	for _, r := range recTuts {
+		if seen[r.Slug] {
+			continue
+		}
+		seen[r.Slug] = true
+		item := recommendedTutorialItem{
+			Slug:   r.Slug,
+			Title:  r.Title,
+			Reason: r.Description,
+		}
+		if m := tutorials.FindBySlug(deps.TutorialIndex, r.Slug); m != nil {
+			item.Level = m.Level
+			item.Time = m.Time
+		}
+		if item.Reason == "" {
+			item.Reason = "Recommended for your profile on developers.sap.com"
+		}
+		recommended = append(recommended, item)
+		if len(recommended) >= limit {
+			break
+		}
+	}
+
+	if len(recommended) < limit {
+		if recMissions, merr := deps.HostedClient.GetMyRecommendedMissions(ctx, limit-len(recommended)); merr == nil {
+			for _, rm := range recMissions {
+				if seen[rm.Slug] {
+					continue
+				}
+				seen[rm.Slug] = true
+				reason := rm.Description
+				if reason == "" {
+					reason = "Recommended mission for your profile on developers.sap.com"
+				}
+				recommended = append(recommended, recommendedTutorialItem{
+					Slug:   rm.Slug,
+					Title:  rm.Title,
+					Reason: reason,
+				})
+				if len(recommended) >= limit {
+					break
+				}
+			}
+		}
+	}
+
+	if active == nil {
+		active = []activeTutorialItem{}
+	}
+	if recommended == nil {
+		recommended = []recommendedTutorialItem{}
+	}
+	result := recommendResult{
+		ActiveTutorials: active,
+		Recommended:     recommended,
+	}
+	b, _ := json.Marshal(result)
+	return mcp.NewToolResultText(string(b)), true
 }

@@ -6,12 +6,12 @@ import (
 	"sync"
 	"time"
 
-	"github.com/mark3labs/mcp-go/mcp"
-	"github.com/mark3labs/mcp-go/server"
 	"github.com/SAP-samples/sap-devs-cli/internal/community"
 	"github.com/SAP-samples/sap-devs-cli/internal/credentials"
 	"github.com/SAP-samples/sap-devs-cli/internal/news"
 	"github.com/SAP-samples/sap-devs-cli/internal/youtube"
+	"github.com/mark3labs/mcp-go/mcp"
+	"github.com/mark3labs/mcp-go/server"
 )
 
 const (
@@ -22,11 +22,12 @@ const (
 )
 
 type newsFetcher struct {
-	mu        sync.Mutex
-	cached    []news.NewsItem
-	fetchedAt time.Time
-	cacheDir  string
-	configDir string
+	mu           sync.Mutex
+	cached       []news.NewsItem
+	fetchedAt    time.Time
+	cacheDir     string
+	configDir    string
+	hostedClient *HostedClient
 }
 
 func (f *newsFetcher) get() []news.NewsItem {
@@ -86,8 +87,9 @@ func (f *newsFetcher) get() []news.NewsItem {
 
 func registerNewsTools(s *server.MCPServer, deps Deps) {
 	fetcher := &newsFetcher{
-		cacheDir:  deps.CacheDir,
-		configDir: deps.ConfigDir,
+		cacheDir:     deps.CacheDir,
+		configDir:    deps.ConfigDir,
+		hostedClient: deps.HostedClient,
 	}
 
 	s.AddTool(
@@ -111,6 +113,21 @@ type newsResult struct {
 func getRecentNewsHandler(fetcher *newsFetcher) server.ToolHandlerFunc {
 	return func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 		limit := clampLimit(req.GetInt("limit", 5), 5, 50)
+
+		if fetcher != nil && fetcher.hostedClient != nil {
+			if hosted, err := fetcher.hostedClient.GetRecentNews(ctx, limit); err == nil && len(hosted) > 0 {
+				out := make([]newsResult, 0, len(hosted))
+				for _, item := range hosted {
+					out = append(out, newsResult{
+						Title:        item.Title,
+						URL:          item.Link,
+						Published:    item.PublishedAt,
+						CommunityURL: item.Link,
+					})
+				}
+				return wrapResults(out, len(out), len(out), "news episodes", ""), nil
+			}
+		}
 
 		items := fetcher.get()
 		total := len(items)

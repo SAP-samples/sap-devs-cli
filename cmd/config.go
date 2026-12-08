@@ -7,12 +7,12 @@ import (
 	"strings"
 	"time"
 
-	"github.com/spf13/cobra"
-	"golang.org/x/term"
 	"github.com/SAP-samples/sap-devs-cli/internal/config"
 	"github.com/SAP-samples/sap-devs-cli/internal/credentials"
 	"github.com/SAP-samples/sap-devs-cli/internal/i18n"
 	"github.com/SAP-samples/sap-devs-cli/internal/xdg"
+	"github.com/spf13/cobra"
+	"golang.org/x/term"
 )
 
 var configCmd = &cobra.Command{
@@ -108,6 +108,14 @@ var configSetCmd = &cobra.Command{
 				return fmt.Errorf("invalid duration %q for %s: %w", args[1], args[0], parseErr)
 			}
 			cfg.Sync.YouTube = d
+		case "mcp.hosted_url":
+			cfg.MCP.HostedURL = args[1]
+		case "mcp.local_only":
+			v := strings.ToLower(strings.TrimSpace(args[1]))
+			if v != "true" && v != "false" && v != "1" && v != "0" {
+				return fmt.Errorf("invalid boolean %q for %s (expected true or false)", args[1], args[0])
+			}
+			cfg.MCP.LocalOnly = v == "true" || v == "1"
 		default:
 			return fmt.Errorf("%s", i18n.Tf(i18n.ActiveLang, "config.set.unknown_key", map[string]any{"Key": args[0]}))
 		}

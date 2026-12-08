@@ -10,16 +10,34 @@ import (
 
 // Config holds user-level tool configuration from ~/.config/sap-devs/config.yaml.
 type Config struct {
-	CompanyRepo string         `yaml:"company_repo,omitempty"`
-	Language    string         `yaml:"language,omitempty"` // e.g. "de"; empty = auto-detect from locale
-	Location    string         `yaml:"location,omitempty"`
-	Sync        SyncConfig     `yaml:"sync"`
-	Tip         TipConfig      `yaml:"tip,omitempty"`
-	Events      EventsConfig   `yaml:"events,omitempty"`
-	Tutorial        TutorialConfig `yaml:"tutorial,omitempty"`
-	ExperienceLevel string         `yaml:"experience_level,omitempty"`
-	Service         ServiceConfig  `yaml:"service,omitempty"`
-	Tray            TrayConfig     `yaml:"tray,omitempty"`
+	CompanyRepo     string          `yaml:"company_repo,omitempty"`
+	Language        string          `yaml:"language,omitempty"` // e.g. "de"; empty = auto-detect from locale
+	Location        string          `yaml:"location,omitempty"`
+	Sync            SyncConfig      `yaml:"sync"`
+	Tip             TipConfig       `yaml:"tip,omitempty"`
+	Events          EventsConfig    `yaml:"events,omitempty"`
+	Tutorial        TutorialConfig  `yaml:"tutorial,omitempty"`
+	ExperienceLevel string          `yaml:"experience_level,omitempty"`
+	Service         ServiceConfig   `yaml:"service,omitempty"`
+	Tray            TrayConfig      `yaml:"tray,omitempty"`
+	MCP             MCPServerConfig `yaml:"mcp,omitempty"`
+}
+
+// MCPServerConfig controls delegation from `sap-devs mcp serve` to the hosted developers.sap.com MCP server.
+type MCPServerConfig struct {
+	HostedURL string `yaml:"hosted_url,omitempty"`
+	LocalOnly bool   `yaml:"local_only,omitempty"`
+}
+
+// DefaultHostedMCPURL is the default base URL for the hosted developers.sap.com MCP server.
+const DefaultHostedMCPURL = "https://developers.sap.com"
+
+// EffectiveHostedURL returns the configured hosted MCP base URL or the default.
+func (m MCPServerConfig) EffectiveHostedURL() string {
+	if m.HostedURL != "" {
+		return m.HostedURL
+	}
+	return DefaultHostedMCPURL
 }
 
 // SyncConfig controls per-category TTLs for background content refresh.
