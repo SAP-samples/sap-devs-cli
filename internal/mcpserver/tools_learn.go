@@ -3,10 +3,10 @@ package mcpserver
 import (
 	"context"
 
-	"github.com/mark3labs/mcp-go/mcp"
-	"github.com/mark3labs/mcp-go/server"
 	"github.com/SAP-samples/sap-devs-cli/internal/learning"
 	"github.com/SAP-samples/sap-devs-cli/internal/tutorials"
+	"github.com/mark3labs/mcp-go/mcp"
+	"github.com/mark3labs/mcp-go/server"
 )
 
 func registerLearnTools(s *server.MCPServer, deps Deps) {
@@ -56,6 +56,40 @@ func searchTutorialsHandler(deps Deps) server.ToolHandlerFunc {
 			return mcp.NewToolResultError("query parameter is required"), nil
 		}
 		limit := clampLimit(req.GetInt("limit", 10), 10, 50)
+
+		if deps.HostedClient != nil {
+			if hosted, herr := deps.HostedClient.SearchTutorials(ctx, query, limit); herr == nil {
+				baseURL := deps.HostedClient.BaseURL()
+				out := make([]tutorialResult, 0, len(hosted))
+				for _, h := range hosted {
+					desc := h.Snippet
+					if desc == "" {
+						desc = h.Description
+					}
+					u := h.URL
+					if u == "" && h.Slug != "" {
+						u = baseURL + "/tutorials/" + h.Slug + ".html"
+					}
+					tags := h.Tags
+					if tags == nil {
+						tags = []string{}
+					}
+					tr := tutorialResult{
+						Slug:        h.Slug,
+						Title:       h.Title,
+						Description: desc,
+						URL:         u,
+						Tags:        tags,
+					}
+					if m := tutorials.FindBySlug(deps.TutorialIndex, h.Slug); m != nil {
+						tr.Level = m.Level
+						tr.Time = m.Time
+					}
+					out = append(out, tr)
+				}
+				return wrapResults(out, len(out), len(out), "tutorials", query), nil
+			}
+		}
 
 		if len(deps.TutorialIndex) == 0 {
 			return wrapResultsWithHint([]tutorialResult{}, 0, "No tutorials loaded. Run `sap-devs sync` to fetch the tutorial index (~1,200 tutorials)."), nil

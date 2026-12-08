@@ -6,9 +6,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/SAP-samples/sap-devs-cli/internal/config"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-	"github.com/SAP-samples/sap-devs-cli/internal/config"
 )
 
 func TestLoad_DefaultsWhenNoFile(t *testing.T) {
@@ -176,4 +176,21 @@ func TestTrayConfig_RoundTrip(t *testing.T) {
 	loaded, err := config.Load(dir)
 	require.NoError(t, err)
 	assert.True(t, loaded.Tray.Autostart)
+}
+
+func TestMCPServerConfig_DefaultsAndRoundTrip(t *testing.T) {
+	dir := t.TempDir()
+	cfg, err := config.Load(dir)
+	require.NoError(t, err)
+	assert.False(t, cfg.MCP.LocalOnly)
+	assert.Equal(t, config.DefaultHostedMCPURL, cfg.MCP.EffectiveHostedURL())
+
+	cfg.MCP.HostedURL = "https://custom.developers.sap.com"
+	cfg.MCP.LocalOnly = true
+	require.NoError(t, cfg.Save(dir))
+
+	loaded, err := config.Load(dir)
+	require.NoError(t, err)
+	assert.True(t, loaded.MCP.LocalOnly)
+	assert.Equal(t, "https://custom.developers.sap.com", loaded.MCP.EffectiveHostedURL())
 }

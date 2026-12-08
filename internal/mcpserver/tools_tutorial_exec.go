@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"sort"
+	"strings"
 
 	"github.com/SAP-samples/sap-devs-cli/internal/credentials"
 	"github.com/SAP-samples/sap-devs-cli/internal/tutorials"
@@ -104,6 +105,12 @@ func getTutorialStepHandler(deps Deps) server.ToolHandlerFunc {
 		stepNum := req.GetInt("step", 1)
 		track := req.GetBool("track", true)
 		includeImages := req.GetBool("include_images", true)
+
+		if deps.HostedClient != nil {
+			if res, ok := getTutorialStepHosted(ctx, deps, slug, stepNum, track, includeImages); ok {
+				return res, nil
+			}
+		}
 
 		meta := tutorials.FindBySlug(deps.TutorialIndex, slug)
 		if meta == nil {
@@ -207,18 +214,154 @@ func getTutorialImageHandler(deps Deps) server.ToolHandlerFunc {
 			return mcp.NewToolResultError("slug parameter is required"), nil
 		}
 
-		img, err := tutorials.FetchImage(url, deps.CacheDir, slug)
+		resolvedURL := resolveTutorialImageURL(deps, slug, url)
+		img, err := tutorials.FetchImage(resolvedURL, deps.CacheDir, slug)
 		if err != nil {
 			return mcp.NewToolResultError(fmt.Sprintf("Failed to fetch image: %v", err)), nil
 		}
 
 		return &mcp.CallToolResult{
 			Content: []mcp.Content{
-				mcp.TextContent{Type: "text", Text: fmt.Sprintf("Tutorial image from %s", url)},
+				mcp.TextContent{Type: "text", Text: fmt.Sprintf("Tutorial image from %s", resolvedURL)},
 				mcp.ImageContent{Type: "image", Data: img.Data, MIMEType: img.MIMEType},
 			},
 		}, nil
 	}
+}
+
+func getTutorialStepHosted(ctx context.Context, deps Deps, slug string, stepNum int, track, includeImages bool) (*mcp.CallToolResult, bool) {
+	stepResp, err := deps.HostedClient.GetTutorialStep(ctx, slug, stepNum)
+	if err != nil || stepResp == nil {
+		return nil, false
+	}
+
+	localMeta := tutorials.FindBySlug(deps.TutorialIndex, slug)
+	repo := ""
+	level := ""
+	estTime := stepResp.TimeMinutes
+	title := slug
+	if localMeta != nil {
+		repo = localMeta.Repo
+		level = localMeta.Level
+		if localMeta.Time > 0 {
+			estTime = localMeta.Time
+		}
+		if localMeta.Title != "" {
+			title = localMeta.Title
+		}
+	}
+
+	var prevTitle, nextTitle *string
+	if hostedMeta, merr := deps.HostedClient.GetTutorialMeta(ctx, slug); merr == nil && hostedMeta != nil {
+		if hostedMeta.Title != "" {
+			title = hostedMeta.Title
+		}
+		for _, st := range hostedMeta.Steps {
+			n := st.Number
+			if n == 0 {
+				n = st.N
+			}
+			if n == stepNum-1 && st.Title != "" {
+				t := st.Title
+				prevTitle = &t
+			}
+			if n == stepNum+1 && st.Title != "" {
+				t := st.Title
+				nextTitle = &t
+			}
+		}
+	}
+
+	branch := resolveBranch(deps, repo)
+	resolvedContent := stepResp.Content
+	var imgRefs []tutorials.ImageRef
+	if repo != "" {
+		resolvedContent = tutorials.ResolveImageURLsKeepMarkdown(stepResp.Content, repo, branch, slug)
+		imgRefs = tutorials.ExtractImageRefs(stepResp.Content, repo, branch, slug)
+	} else {
+		imgRefs = tutorials.ExtractImageRefs(stepResp.Content, "Tutorials", "master", slug)
+	}
+	annotations := tutorials.AnnotateStep(stepResp.Content)
+
+	var imgRefList []imageRef
+	for _, ref := range imgRefs {
+		imgRefList = append(imgRefList, imageRef{Alt: ref.Alt, URL: ref.URL})
+	}
+
+	totalSteps := stepResp.TotalSteps
+	var ps *progressSnapshot
+	if track && deps.DataDir != "" {
+		_ = tutorials.UpdateProgress(deps.DataDir, slug, stepNum, totalSteps, false)
+	}
+	if deps.HostedClient.HasAuth() {
+		if cs, cerr := deps.HostedClient.GetMyCompletedSteps(ctx, slug); cerr == nil && cs != nil {
+			ps = &progressSnapshot{
+				CompletedSteps: cs.CompletedSteps,
+				CurrentStep:    stepNum,
+				TotalSteps:     totalSteps,
+				LastAccessed:   cs.LastActivityAt,
+			}
+		}
+	}
+	if ps == nil && deps.DataDir != "" {
+		if p, _ := tutorials.GetProgress(deps.DataDir, slug); p != nil {
+			ps = &progressSnapshot{
+				CompletedSteps: p.CompletedSteps,
+				CurrentStep:    p.CurrentStep,
+				TotalSteps:     totalSteps,
+				StartedAt:      p.StartedAt.Format("2006-01-02T15:04:05Z"),
+				LastAccessed:   p.LastAccessed.Format("2006-01-02T15:04:05Z"),
+			}
+		}
+	}
+
+	result := stepResult{
+		Slug:          stepResp.Slug,
+		Title:         title,
+		Step:          stepContent{Number: stepResp.StepNumber, Title: stepResp.StepTitle, Content: resolvedContent, Annotations: annotations},
+		TotalSteps:    totalSteps,
+		Progress:      ps,
+		PrevStepTitle: prevTitle,
+		NextStepTitle: nextTitle,
+		Level:         level,
+		Time:          estTime,
+		Images:        imgRefList,
+	}
+
+	b, _ := json.Marshal(result)
+	textContent := mcp.TextContent{Type: "text", Text: string(b)}
+	if !includeImages || len(imgRefs) == 0 {
+		return &mcp.CallToolResult{Content: []mcp.Content{textContent}}, true
+	}
+
+	fetched := tutorials.FetchStepImages(imgRefs, deps.CacheDir, slug)
+	content := []mcp.Content{textContent}
+	for _, img := range fetched {
+		content = append(content, mcp.ImageContent{
+			Type:     "image",
+			Data:     img.Data,
+			MIMEType: img.MIMEType,
+		})
+	}
+	return &mcp.CallToolResult{Content: content}, true
+}
+
+func resolveTutorialImageURL(deps Deps, slug, rawURL string) string {
+	if strings.HasPrefix(rawURL, "http://") || strings.HasPrefix(rawURL, "https://") {
+		return rawURL
+	}
+	base := defaultHostedBaseURL
+	if deps.HostedClient != nil {
+		base = deps.HostedClient.BaseURL()
+	}
+	if strings.HasPrefix(rawURL, "tutorial://") {
+		trimmed := strings.TrimPrefix(rawURL, "tutorial://")
+		return base + "/tutorials/" + strings.TrimLeft(trimmed, "/")
+	}
+	if strings.HasPrefix(rawURL, "/") {
+		return base + rawURL
+	}
+	return fmt.Sprintf("%s/tutorials/%s/%s", base, slug, rawURL)
 }
 
 func loadOrFetchTutorial(deps Deps, meta *tutorials.TutorialMeta) (*tutorials.Tutorial, error) {
@@ -270,11 +413,6 @@ func updateTutorialProgressHandler(deps Deps) server.ToolHandlerFunc {
 			return mcp.NewToolResultError("slug parameter is required"), nil
 		}
 
-		meta := tutorials.FindBySlug(deps.TutorialIndex, slug)
-		if meta == nil {
-			return mcp.NewToolResultError(fmt.Sprintf("Tutorial %q not found.", slug)), nil
-		}
-
 		args := req.GetArguments()
 		stepsRaw, ok := args["completed_steps"]
 		if !ok {
@@ -294,6 +432,17 @@ func updateTutorialProgressHandler(deps Deps) server.ToolHandlerFunc {
 		}
 
 		currentStep := req.GetInt("current_step", 0)
+
+		if deps.HostedClient != nil && deps.HostedClient.HasAuth() {
+			if res, ok := updateTutorialProgressHosted(ctx, deps, slug, completedSteps, currentStep); ok {
+				return res, nil
+			}
+		}
+
+		meta := tutorials.FindBySlug(deps.TutorialIndex, slug)
+		if meta == nil {
+			return mcp.NewToolResultError(fmt.Sprintf("Tutorial %q not found.", slug)), nil
+		}
 
 		tut, err := loadOrFetchTutorial(deps, meta)
 		if err != nil {
@@ -329,6 +478,12 @@ type tutorialProgressResult struct {
 func getTutorialProgressHandler(deps Deps) server.ToolHandlerFunc {
 	return func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 		slug := req.GetString("slug", "")
+
+		if deps.HostedClient != nil && deps.HostedClient.HasAuth() {
+			if res, ok := getTutorialProgressHosted(ctx, deps, slug); ok {
+				return res, nil
+			}
+		}
 
 		if slug != "" {
 			p, err := tutorials.GetProgress(deps.DataDir, slug)
@@ -401,6 +556,30 @@ func listActiveTutorialsHandler(deps Deps) server.ToolHandlerFunc {
 	return func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 		limit := clampLimit(req.GetInt("limit", 10), 10, 50)
 
+		if deps.HostedClient != nil && deps.HostedClient.HasAuth() {
+			if hosted, err := deps.HostedClient.GetMyTutorials(ctx, "in_progress", limit); err == nil {
+				items := make([]activeTutorialResult, 0, len(hosted))
+				for _, h := range hosted {
+					steps := h.CompletedSteps
+					if steps == nil {
+						steps = []int{}
+					}
+					title := h.Title
+					if title == "" {
+						title = h.Slug
+					}
+					items = append(items, activeTutorialResult{
+						Slug:           h.Slug,
+						Title:          title,
+						CompletedSteps: steps,
+						TotalSteps:     h.TotalSteps,
+						LastAccessed:   h.LastActivityAt,
+					})
+				}
+				return wrapResults(items, len(items), len(items), "active tutorials", ""), nil
+			}
+		}
+
 		all, err := tutorials.LoadProgress(deps.DataDir)
 		if err != nil {
 			return mcp.NewToolResultError(fmt.Sprintf("Failed to load progress: %v", err)), nil
@@ -434,4 +613,155 @@ func listActiveTutorialsHandler(deps Deps) server.ToolHandlerFunc {
 		}
 		return wrapResults(items, total, len(items), "active tutorials", ""), nil
 	}
+}
+
+func updateTutorialProgressHosted(ctx context.Context, deps Deps, slug string, completedSteps []int, currentStep int) (*mcp.CallToolResult, bool) {
+	if len(completedSteps) == 0 {
+		if err := deps.HostedClient.ResetTutorialProgress(ctx, slug); err != nil {
+			return nil, false
+		}
+		if currentStep <= 0 {
+			currentStep = 1
+		}
+		res := progressResult{
+			Slug: slug,
+			Progress: progressSnapshot{
+				CompletedSteps: []int{},
+				CurrentStep:    currentStep,
+			},
+		}
+		b, _ := json.Marshal(res)
+		return mcp.NewToolResultText(string(b)), true
+	}
+
+	var latest []int
+	maxStep := 0
+	for _, s := range completedSteps {
+		if s > maxStep {
+			maxStep = s
+		}
+		r, err := deps.HostedClient.CompleteStep(ctx, slug, s)
+		if err != nil {
+			return nil, false
+		}
+		if r != nil {
+			latest = r.CompletedSteps
+		}
+	}
+	if latest == nil {
+		latest = completedSteps
+	}
+	if currentStep <= 0 {
+		currentStep = maxStep + 1
+	}
+
+	totalSteps := 0
+	if meta, err := deps.HostedClient.GetTutorialMeta(ctx, slug); err == nil && meta != nil {
+		if meta.TotalSteps > 0 {
+			totalSteps = meta.TotalSteps
+		} else if len(meta.Steps) > 0 {
+			totalSteps = len(meta.Steps)
+		}
+	}
+	if totalSteps > 0 && deps.DataDir != "" {
+		_, _ = tutorials.MergeCompletedSteps(deps.DataDir, slug, latest, currentStep, totalSteps)
+	}
+
+	res := progressResult{
+		Slug: slug,
+		Progress: progressSnapshot{
+			CompletedSteps: latest,
+			CurrentStep:    currentStep,
+			TotalSteps:     totalSteps,
+		},
+	}
+	b, _ := json.Marshal(res)
+	return mcp.NewToolResultText(string(b)), true
+}
+
+func getTutorialProgressHosted(ctx context.Context, deps Deps, slug string) (*mcp.CallToolResult, bool) {
+	if slug != "" {
+		cs, err := deps.HostedClient.GetMyCompletedSteps(ctx, slug)
+		if err != nil || cs == nil {
+			return nil, false
+		}
+		title := slug
+		totalSteps := 0
+		if m := tutorials.FindBySlug(deps.TutorialIndex, slug); m != nil && m.Title != "" {
+			title = m.Title
+		}
+		if meta, merr := deps.HostedClient.GetTutorialMeta(ctx, slug); merr == nil && meta != nil {
+			if meta.Title != "" {
+				title = meta.Title
+			}
+			if meta.TotalSteps > 0 {
+				totalSteps = meta.TotalSteps
+			} else if len(meta.Steps) > 0 {
+				totalSteps = len(meta.Steps)
+			}
+		}
+		maxCompleted := 0
+		for _, s := range cs.CompletedSteps {
+			if s > maxCompleted {
+				maxCompleted = s
+			}
+		}
+		curr := maxCompleted + 1
+		if totalSteps > 0 && curr > totalSteps {
+			curr = totalSteps
+		}
+		steps := cs.CompletedSteps
+		if steps == nil {
+			steps = []int{}
+		}
+		result := tutorialProgressResult{
+			Slug:  cs.Slug,
+			Title: title,
+			Progress: progressSnapshot{
+				CompletedSteps: steps,
+				CurrentStep:    curr,
+				TotalSteps:     totalSteps,
+				LastAccessed:   cs.LastActivityAt,
+			},
+		}
+		b, _ := json.Marshal(result)
+		return mcp.NewToolResultText(string(b)), true
+	}
+
+	all, err := deps.HostedClient.GetMyTutorials(ctx, "all", 50)
+	if err != nil {
+		return nil, false
+	}
+	items := make([]tutorialProgressResult, 0, len(all))
+	for _, h := range all {
+		steps := h.CompletedSteps
+		if steps == nil {
+			steps = []int{}
+		}
+		maxCompleted := 0
+		for _, s := range steps {
+			if s > maxCompleted {
+				maxCompleted = s
+			}
+		}
+		curr := maxCompleted + 1
+		if h.TotalSteps > 0 && curr > h.TotalSteps {
+			curr = h.TotalSteps
+		}
+		title := h.Title
+		if title == "" {
+			title = h.Slug
+		}
+		items = append(items, tutorialProgressResult{
+			Slug:  h.Slug,
+			Title: title,
+			Progress: progressSnapshot{
+				CompletedSteps: steps,
+				CurrentStep:    curr,
+				TotalSteps:     h.TotalSteps,
+				LastAccessed:   h.LastActivityAt,
+			},
+		})
+	}
+	return wrapResults(items, len(items), len(items), "tutorial progress entries", ""), true
 }

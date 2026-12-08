@@ -1,12 +1,12 @@
 package mcpserver
 
 import (
-	"github.com/mark3labs/mcp-go/server"
 	"github.com/SAP-samples/sap-devs-cli/internal/btpcli"
 	"github.com/SAP-samples/sap-devs-cli/internal/cfcli"
 	"github.com/SAP-samples/sap-devs-cli/internal/content"
 	"github.com/SAP-samples/sap-devs-cli/internal/learning"
 	"github.com/SAP-samples/sap-devs-cli/internal/tutorials"
+	"github.com/mark3labs/mcp-go/server"
 )
 
 // Deps holds all dependencies required to construct and operate the MCP server.
@@ -23,6 +23,7 @@ type Deps struct {
 	CFClient      *cfcli.Client
 	BTPClient     *btpcli.Client
 	CFConfigPath  string
+	HostedClient  *HostedClient
 }
 
 // NewServer creates a new MCP server with all SAP developer tools registered.
