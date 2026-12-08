@@ -30,19 +30,29 @@ func CheckLatest(repoURL, currentVersion, token string) (*Release, bool, error) 
 		return nil, false, fmt.Errorf("invalid repo URL: %w", err)
 	}
 
-	req, err := http.NewRequest("GET", apiURL, nil)
-	if err != nil {
-		return nil, false, err
-	}
-	req.Header.Set("Accept", "application/vnd.github+json")
-	if token != "" {
-		req.Header.Set("Authorization", "Bearer "+token)
+	client := &http.Client{Timeout: 5 * time.Second}
+	doCheck := func(tok string) (*http.Response, error) {
+		req, err := http.NewRequest("GET", apiURL, nil)
+		if err != nil {
+			return nil, err
+		}
+		req.Header.Set("Accept", "application/vnd.github+json")
+		if tok != "" {
+			req.Header.Set("Authorization", "Bearer "+tok)
+		}
+		return client.Do(req)
 	}
 
-	client := &http.Client{Timeout: 5 * time.Second}
-	resp, err := client.Do(req)
+	resp, err := doCheck(token)
 	if err != nil {
 		return nil, false, fmt.Errorf("could not reach GitHub: %w", err)
+	}
+	if token != "" && (resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden || resp.StatusCode == http.StatusNotFound) {
+		resp.Body.Close()
+		resp, err = doCheck("")
+		if err != nil {
+			return nil, false, fmt.Errorf("could not reach GitHub: %w", err)
+		}
 	}
 	defer resp.Body.Close()
 

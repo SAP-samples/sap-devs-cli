@@ -22,17 +22,16 @@ func FetchArchive(rawURL, destDir, token string) error {
 		return fmt.Errorf("parse URL: %w", err)
 	}
 
-	req, err := http.NewRequest(http.MethodGet, rawURL, nil) //nolint:gosec // URL comes from user config, not untrusted input
+	resp, err := doArchiveRequest(rawURL, token)
 	if err != nil {
-		return fmt.Errorf("create request: %w", err)
+		return err
 	}
-	if token != "" {
-		req.Header.Set("Authorization", "token "+token)
-	}
-
-	resp, err := http.DefaultClient.Do(req)
-	if err != nil {
-		return fmt.Errorf("fetch %s: %w", rawURL, err)
+	if token != "" && (resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden || resp.StatusCode == http.StatusNotFound) {
+		resp.Body.Close()
+		resp, err = doArchiveRequest(rawURL, "")
+		if err != nil {
+			return err
+		}
 	}
 	defer resp.Body.Close()
 
@@ -82,6 +81,21 @@ func FetchArchive(rawURL, destDir, token string) error {
 		}
 	}
 	return nil
+}
+
+func doArchiveRequest(rawURL, token string) (*http.Response, error) {
+	req, err := http.NewRequest(http.MethodGet, rawURL, nil) //nolint:gosec // URL comes from user config, not untrusted input
+	if err != nil {
+		return nil, fmt.Errorf("create request: %w", err)
+	}
+	if token != "" {
+		req.Header.Set("Authorization", "token "+token)
+	}
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		return nil, fmt.Errorf("fetch %s: %w", rawURL, err)
+	}
+	return resp, nil
 }
 
 func zipStripPrefix(zr *zip.Reader) string {

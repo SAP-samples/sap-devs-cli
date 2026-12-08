@@ -139,17 +139,16 @@ func (c *Client) FetchRawMarkdown(repo, branch, slug string) (string, error) {
 }
 
 func (c *Client) get(url string) ([]byte, error) {
-	req, err := http.NewRequest(http.MethodGet, url, nil)
+	resp, err := c.doGet(url, c.config.Token)
 	if err != nil {
 		return nil, err
 	}
-	req.Header.Set("User-Agent", c.config.UserAgent)
-	if c.config.Token != "" {
-		req.Header.Set("Authorization", "token "+c.config.Token)
-	}
-	resp, err := c.http.Do(req)
-	if err != nil {
-		return nil, err
+	if c.config.Token != "" && (resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden || resp.StatusCode == http.StatusNotFound) {
+		resp.Body.Close()
+		resp, err = c.doGet(url, "")
+		if err != nil {
+			return nil, err
+		}
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode == http.StatusNotFound || resp.StatusCode == http.StatusForbidden {
@@ -159,4 +158,16 @@ func (c *Client) get(url string) ([]byte, error) {
 		return nil, fmt.Errorf("HTTP %d for %s", resp.StatusCode, url)
 	}
 	return io.ReadAll(resp.Body)
+}
+
+func (c *Client) doGet(url, token string) (*http.Response, error) {
+	req, err := http.NewRequest(http.MethodGet, url, nil)
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("User-Agent", c.config.UserAgent)
+	if token != "" {
+		req.Header.Set("Authorization", "token "+token)
+	}
+	return c.http.Do(req)
 }
