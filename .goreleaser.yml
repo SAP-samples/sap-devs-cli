@@ -57,8 +57,14 @@ scoops:
     repository:
       owner: SAP-samples
       name: sap-devs-cli
-      branch: main
+      branch: bot/scoop-manifest
       token: "{{ .Env.GITHUB_TOKEN }}"
+      pull_request:
+        enabled: true
+        base:
+          owner: SAP-samples
+          name: sap-devs-cli
+          branch: main
     directory: bucket
     homepage: https://github.com/SAP-samples/sap-devs-cli
     description: SAP developer context CLI — inject SAP knowledge into AI coding tools
@@ -70,8 +76,14 @@ homebrew_casks:
     repository:
       owner: SAP-samples
       name: sap-devs-cli
-      branch: main
+      branch: bot/homebrew-cask
       token: "{{ .Env.GITHUB_TOKEN }}"
+      pull_request:
+        enabled: true
+        base:
+          owner: SAP-samples
+          name: sap-devs-cli
+          branch: main
     directory: Casks
     homepage: https://github.com/SAP-samples/sap-devs-cli
     description: SAP developer context CLI — inject SAP knowledge into AI coding tools

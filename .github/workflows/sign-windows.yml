@@ -14,6 +14,7 @@ jobs:
     environment: signing
     permissions:
       contents: write
+      pull-requests: write
     outputs:
       signed: ${{ steps.result.outputs.signed }}
     steps:
@@ -149,18 +150,27 @@ jobs:
           # Calculate SHA256 of the signed Windows zip
           NEW_HASH=$(sha256sum "upload/sap-devs_${VERSION}_windows_amd64.zip" | awk '{print $1}')
 
-          # Clone repo (shallow), update manifest, push
+          # Clone repo (shallow), update manifest on bot/scoop-manifest branch, open/update PR
           git clone --depth 1 "https://x-access-token:${GH_TOKEN}@github.com/SAP-samples/sap-devs-cli.git" scoop-update
           cd scoop-update
 
-          # Only update if the manifest exists (first release won't have it yet)
           if [ -f bucket/sap-devs.json ]; then
             git config user.email "github-actions[bot]@users.noreply.github.com"
             git config user.name "github-actions[bot]"
+            BRANCH="bot/scoop-manifest"
+            git fetch origin "$BRANCH" && git checkout -B "$BRANCH" "origin/$BRANCH" || git checkout -B "$BRANCH"
             jq --arg hash "$NEW_HASH" '.architecture["64bit"].hash = $hash' bucket/sap-devs.json > tmp.json && mv tmp.json bucket/sap-devs.json
             git add bucket/sap-devs.json
             git diff --cached --quiet || git commit -m "chore: update Scoop manifest hash after signing v${VERSION}"
-            git push
+            git push -f origin "$BRANCH"
+            EXISTING=$(gh pr list --head "$BRANCH" --json number -q '.[0].number // empty' 2>/dev/null || echo "")
+            if [ -z "$EXISTING" ]; then
+              gh pr create \
+                --title "chore: update Scoop manifest for v${VERSION}" \
+                --body "Automated Scoop manifest update after Authenticode signing v${VERSION}." \
+                --base main --head "$BRANCH" || true
+            fi
+            gh pr merge --auto --squash "$BRANCH" || true
           else
             echo "::notice::bucket/sap-devs.json not found — skipping (first release?)"
           fi
