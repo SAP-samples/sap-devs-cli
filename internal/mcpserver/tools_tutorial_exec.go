@@ -102,6 +102,9 @@ func getTutorialStepHandler(deps Deps) server.ToolHandlerFunc {
 		if err != nil {
 			return mcp.NewToolResultError("slug parameter is required"), nil
 		}
+		if err := tutorials.ValidateSlug(slug); err != nil {
+			return mcp.NewToolResultError(err.Error()), nil
+		}
 		stepNum := req.GetInt("step", 1)
 		track := req.GetBool("track", true)
 		includeImages := req.GetBool("include_images", true)
@@ -190,7 +193,7 @@ func getTutorialStepHandler(deps Deps) server.ToolHandlerFunc {
 		}
 
 		// Fetch images and build mixed content response
-		fetched := tutorials.FetchStepImages(imgRefs, deps.CacheDir, slug)
+		fetched := tutorials.FetchStepImages(ctx, imgRefs, deps.CacheDir, slug)
 		content := []mcp.Content{textContent}
 		for _, img := range fetched {
 			content = append(content, mcp.ImageContent{
@@ -213,9 +216,26 @@ func getTutorialImageHandler(deps Deps) server.ToolHandlerFunc {
 		if err != nil {
 			return mcp.NewToolResultError("slug parameter is required"), nil
 		}
+		if err := tutorials.ValidateSlug(slug); err != nil {
+			return mcp.NewToolResultError(err.Error()), nil
+		}
 
-		resolvedURL := resolveTutorialImageURL(deps, slug, url)
-		img, err := tutorials.FetchImage(resolvedURL, deps.CacheDir, slug)
+		if tutorials.FindBySlug(deps.TutorialIndex, slug) == nil {
+			if deps.HostedClient == nil {
+				return mcp.NewToolResultError(fmt.Sprintf("Tutorial %q not found. Use search_tutorials to find valid slugs.", slug)), nil
+			}
+			if len(deps.TutorialIndex) > 0 {
+				if hostedMeta, merr := deps.HostedClient.GetTutorialMeta(ctx, slug); merr != nil || hostedMeta == nil {
+					return mcp.NewToolResultError(fmt.Sprintf("Tutorial %q not found. Use search_tutorials to find valid slugs.", slug)), nil
+				}
+			}
+		}
+
+		resolvedURL, err := resolveTutorialImageURL(deps, slug, url)
+		if err != nil {
+			return mcp.NewToolResultError(err.Error()), nil
+		}
+		img, err := tutorials.FetchImage(ctx, resolvedURL, deps.CacheDir, slug)
 		if err != nil {
 			return mcp.NewToolResultError(fmt.Sprintf("Failed to fetch image: %v", err)), nil
 		}
@@ -334,7 +354,7 @@ func getTutorialStepHosted(ctx context.Context, deps Deps, slug string, stepNum 
 		return &mcp.CallToolResult{Content: []mcp.Content{textContent}}, true
 	}
 
-	fetched := tutorials.FetchStepImages(imgRefs, deps.CacheDir, slug)
+	fetched := tutorials.FetchStepImages(ctx, imgRefs, deps.CacheDir, slug)
 	content := []mcp.Content{textContent}
 	for _, img := range fetched {
 		content = append(content, mcp.ImageContent{
@@ -346,9 +366,12 @@ func getTutorialStepHosted(ctx context.Context, deps Deps, slug string, stepNum 
 	return &mcp.CallToolResult{Content: content}, true
 }
 
-func resolveTutorialImageURL(deps Deps, slug, rawURL string) string {
+func resolveTutorialImageURL(deps Deps, slug, rawURL string) (string, error) {
 	if strings.HasPrefix(rawURL, "http://") || strings.HasPrefix(rawURL, "https://") {
-		return rawURL
+		return rawURL, nil
+	}
+	if strings.Contains(rawURL, "..") || strings.Contains(rawURL, `\`) {
+		return "", fmt.Errorf("invalid relative image URL %q", rawURL)
 	}
 	base := defaultHostedBaseURL
 	if deps.HostedClient != nil {
@@ -356,12 +379,12 @@ func resolveTutorialImageURL(deps Deps, slug, rawURL string) string {
 	}
 	if strings.HasPrefix(rawURL, "tutorial://") {
 		trimmed := strings.TrimPrefix(rawURL, "tutorial://")
-		return base + "/tutorials/" + strings.TrimLeft(trimmed, "/")
+		return base + "/tutorials/" + strings.TrimLeft(trimmed, "/"), nil
 	}
 	if strings.HasPrefix(rawURL, "/") {
-		return base + rawURL
+		return base + rawURL, nil
 	}
-	return fmt.Sprintf("%s/tutorials/%s/%s", base, slug, rawURL)
+	return fmt.Sprintf("%s/tutorials/%s/%s", base, slug, rawURL), nil
 }
 
 func loadOrFetchTutorial(deps Deps, meta *tutorials.TutorialMeta) (*tutorials.Tutorial, error) {
@@ -411,6 +434,9 @@ func updateTutorialProgressHandler(deps Deps) server.ToolHandlerFunc {
 		slug, err := req.RequireString("slug")
 		if err != nil {
 			return mcp.NewToolResultError("slug parameter is required"), nil
+		}
+		if err := tutorials.ValidateSlug(slug); err != nil {
+			return mcp.NewToolResultError(err.Error()), nil
 		}
 
 		args := req.GetArguments()
@@ -478,6 +504,11 @@ type tutorialProgressResult struct {
 func getTutorialProgressHandler(deps Deps) server.ToolHandlerFunc {
 	return func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 		slug := req.GetString("slug", "")
+		if slug != "" {
+			if err := tutorials.ValidateSlug(slug); err != nil {
+				return mcp.NewToolResultError(err.Error()), nil
+			}
+		}
 
 		if deps.HostedClient != nil && deps.HostedClient.HasAuth() {
 			if res, ok := getTutorialProgressHosted(ctx, deps, slug); ok {

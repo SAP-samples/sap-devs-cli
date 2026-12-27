@@ -14,8 +14,6 @@ import (
 	gosync "sync"
 	"time"
 
-	tea "github.com/charmbracelet/bubbletea"
-	"github.com/spf13/cobra"
 	"github.com/SAP-samples/sap-devs-cli/internal/community"
 	"github.com/SAP-samples/sap-devs-cli/internal/config"
 	"github.com/SAP-samples/sap-devs-cli/internal/content"
@@ -31,6 +29,8 @@ import (
 	"github.com/SAP-samples/sap-devs-cli/internal/videos"
 	"github.com/SAP-samples/sap-devs-cli/internal/xdg"
 	"github.com/SAP-samples/sap-devs-cli/internal/youtube"
+	tea "github.com/charmbracelet/bubbletea"
+	"github.com/spf13/cobra"
 	"golang.org/x/sync/errgroup"
 	"golang.org/x/term"
 	"gopkg.in/yaml.v3"
@@ -223,7 +223,11 @@ func syncWorker(plan *syncPlan, p *tea.Program) {
 				companyCache := filepath.Join(plan.paths.CacheDir, "company")
 				repoURL := strings.TrimRight(plan.cfg.CompanyRepo, "/")
 				companyArchive := repoURL + "/archive/refs/heads/main.zip"
-				if err := sapSync.FetchArchive(companyArchive, companyCache, plan.token); err != nil {
+				companyToken := ""
+				if sapSync.IsTrustedGitHubURLString(companyArchive) {
+					companyToken = plan.token
+				}
+				if err := sapSync.FetchArchive(companyArchive, companyCache, companyToken); err != nil {
 					p.Send(ui.PhaseDoneMsg{ID: ui.PhaseCompany, Err: err})
 				} else {
 					companySynced = true
@@ -400,7 +404,11 @@ func runSyncPlain(plan *syncPlan, out io.Writer) error {
 				companyCache := filepath.Join(plan.paths.CacheDir, "company")
 				repoURL := strings.TrimRight(plan.cfg.CompanyRepo, "/")
 				companyArchive := repoURL + "/archive/refs/heads/main.zip"
-				if err := sapSync.FetchArchive(companyArchive, companyCache, plan.token); err != nil {
+				companyToken := ""
+				if sapSync.IsTrustedGitHubURLString(companyArchive) {
+					companyToken = plan.token
+				}
+				if err := sapSync.FetchArchive(companyArchive, companyCache, companyToken); err != nil {
 					ui.PrintPlainProgress(out, ui.PhaseCompany, "failed", "", err)
 				} else {
 					companySynced = true

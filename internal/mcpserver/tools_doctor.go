@@ -80,10 +80,19 @@ func checkToolsHandler(deps Deps) server.ToolHandlerFunc {
 	return func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 		limit := clampLimit(req.GetInt("limit", 20), 20, 100)
 
-		var tools []content.ToolDef
-		for _, p := range deps.Packs {
-			tools = append(tools, p.Tools...)
+		tools, skippedUntrusted := content.CollectPackTools(deps.Packs, deps.ProjectTrusted)
+		var hint string
+		if len(skippedUntrusted) > 0 {
+			ids := make([]string, len(skippedUntrusted))
+			for i, s := range skippedUntrusted {
+				ids[i] = s.ID
+			}
+			hint = fmt.Sprintf(
+				"Skipped %d untrusted project-layer tool definition(s) (%s) from .sap-devs; run 'sap-devs trust' in the project directory to allow executing project tool checks.",
+				len(skippedUntrusted), strings.Join(ids, ", "),
+			)
 		}
+
 		results := content.CheckTools(tools, execRunner)
 		total := len(results)
 		if limit < total {
@@ -102,7 +111,7 @@ func checkToolsHandler(deps Deps) server.ToolHandlerFunc {
 				Docs:     r.Tool.Docs,
 			})
 		}
-		return wrapResults(out, total, len(out), "tools", ""), nil
+		return wrapResults(out, total, len(out), "tools", hint), nil
 	}
 }
 

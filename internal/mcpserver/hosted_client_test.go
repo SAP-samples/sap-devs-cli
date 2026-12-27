@@ -182,18 +182,17 @@ func TestGetTutorialStep_DelegatesToHostedStepAndResource(t *testing.T) {
 }
 
 func TestGetTutorialImage_ResolvesHostedRelativeURL(t *testing.T) {
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path == "/tutorials/cap-getting-started/step1.png" {
+	withMockTutorialImageTLSServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Host == "developers.sap.com" && r.URL.Path == "/tutorials/cap-getting-started/step1.png" {
 			w.Header().Set("Content-Type", "image/png")
-			w.Write(testPNG)
+			_, _ = w.Write(testPNG)
 			return
 		}
 		http.NotFound(w, r)
 	}))
-	defer srv.Close()
 
 	deps := Deps{
-		HostedClient: NewHostedClient(srv.URL, ""),
+		HostedClient: NewHostedClient("https://developers.sap.com", ""),
 		CacheDir:     t.TempDir(),
 	}
 	handler := getTutorialImageHandler(deps)

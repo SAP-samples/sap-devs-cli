@@ -4,19 +4,39 @@ package content
 func FlattenSkills(packs []*Pack) []SkillDef {
 	var out []SkillDef
 	for _, p := range packs {
-		out = append(out, p.Skills...)
+		for _, s := range p.Skills {
+			if s.Layer == "" && p.Layer != "" {
+				s.Layer = p.Layer
+				s.Trusted = p.Trusted
+			}
+			out = append(out, s)
+		}
 	}
 	return out
 }
 
-// FindSkillDef returns the first SkillDef with the given ID across packs, or nil.
+// FindSkillDef returns the first SkillDef with the given ID across packs,
+// preferring trusted definitions over untrusted project-layer definitions.
 func FindSkillDef(packs []*Pack, id string) *SkillDef {
+	var untrustedMatch *SkillDef
 	for _, p := range packs {
 		for i := range p.Skills {
-			if p.Skills[i].ID == id {
-				return &p.Skills[i]
+			if p.Skills[i].ID != id {
+				continue
+			}
+			s := p.Skills[i]
+			if s.Layer == "" && p.Layer != "" {
+				s.Layer = p.Layer
+				s.Trusted = p.Trusted
+			}
+			if s.IsTrusted() {
+				return &s
+			}
+			if untrustedMatch == nil {
+				cp := s
+				untrustedMatch = &cp
 			}
 		}
 	}
-	return nil
+	return untrustedMatch
 }

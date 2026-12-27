@@ -11,8 +11,6 @@ import (
 	"text/tabwriter"
 	"time"
 
-	"github.com/spf13/cobra"
-	"golang.org/x/term"
 	"github.com/SAP-samples/sap-devs-cli/internal/adapter"
 	"github.com/SAP-samples/sap-devs-cli/internal/config"
 	"github.com/SAP-samples/sap-devs-cli/internal/content"
@@ -23,6 +21,8 @@ import (
 	"github.com/SAP-samples/sap-devs-cli/internal/scratch"
 	sapSync "github.com/SAP-samples/sap-devs-cli/internal/sync"
 	"github.com/SAP-samples/sap-devs-cli/internal/xdg"
+	"github.com/spf13/cobra"
+	"golang.org/x/term"
 )
 
 var (
@@ -35,8 +35,8 @@ var (
 	injectUninstall bool
 	injectStatus    bool
 	injectJSON      bool
-	injectVerbose    bool
-	injectVerbosity  string
+	injectVerbose   bool
+	injectVerbosity string
 )
 
 var injectCmd = &cobra.Command{
@@ -121,7 +121,10 @@ into project-level files (CLAUDE.md, .cursorrules, etc.) in the current director
 			loader, loaderErr := newContentLoader()
 			var packs []*content.Pack
 			var activeProfile *content.Profile
+			projectTrusted := false
 			if loaderErr == nil {
+				projectTrusted = loader.ProjectTrusted
+				loader.ExcludeProject = !injectProject && !loader.ProjectTrusted
 				paths, pathsErr := xdg.New()
 				if pathsErr == nil {
 					configProfile, _ := config.LoadProfile(paths.ConfigDir)
@@ -133,10 +136,11 @@ into project-level files (CLAUDE.md, .cursorrules, etc.) in the current director
 			}
 
 			opts := adapter.Options{
-				Scope:      scope,
-				ToolFilter: injectTool,
-				Lang:       lang,
-				Verbosity:  injectVerbosity,
+				Scope:          scope,
+				ProjectTrusted: projectTrusted,
+				ToolFilter:     injectTool,
+				Lang:           lang,
+				Verbosity:      injectVerbosity,
 			}
 			eng := adapter.NewEngine(gatheredAdapters, packs, activeProfile, opts)
 			rows, statusErr := eng.Status()
@@ -160,6 +164,7 @@ into project-level files (CLAUDE.md, .cursorrules, etc.) in the current director
 		if err != nil {
 			return err
 		}
+		loader.ExcludeProject = !injectProject && !loader.ProjectTrusted
 
 		paths, err := xdg.New()
 		if err != nil {
@@ -263,7 +268,7 @@ into project-level files (CLAUDE.md, .cursorrules, etc.) in the current director
 			Packs:          packs,
 			SyncStateDir:   paths.CacheDir,
 			Adapters:       gatheredAdapters,
-			Commands:        cmdInfos,
+			Commands:       cmdInfos,
 			ProjectContext: pc,
 		})
 
@@ -296,13 +301,14 @@ into project-level files (CLAUDE.md, .cursorrules, etc.) in the current director
 		}
 
 		opts := adapter.Options{
-			Scope:      scope,
-			ToolFilter: injectTool,
-			DryRun:     injectDryRun,
-			Stats:      injectStats,
-			Out:        cmd.OutOrStdout(),
-			Dynamic:    dynCtx,
-			Verbosity:  injectVerbosity,
+			Scope:          scope,
+			ProjectTrusted: loader.ProjectTrusted,
+			ToolFilter:     injectTool,
+			DryRun:         injectDryRun,
+			Stats:          injectStats,
+			Out:            cmd.OutOrStdout(),
+			Dynamic:        dynCtx,
+			Verbosity:      injectVerbosity,
 		}
 		eng, err := newAdapterEngine(packs, activeProfile, opts)
 		if err != nil {

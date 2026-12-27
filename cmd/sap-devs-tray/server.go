@@ -2,6 +2,7 @@ package main
 
 import (
 	"crypto/rand"
+	"crypto/subtle"
 	"embed"
 	"encoding/hex"
 	"encoding/json"
@@ -74,6 +75,9 @@ func NewServer(configDir, cacheDir string) (*Server, error) {
 }
 
 func (s *Server) Port() int {
+	if s.listener == nil {
+		return 0
+	}
 	return s.listener.Addr().(*net.TCPAddr).Port
 }
 
@@ -89,12 +93,42 @@ func (s *Server) ConfigURL() string {
 	return fmt.Sprintf("%s/config.html?token=%s", s.URL(), s.Token)
 }
 
+func (s *Server) Handler() http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !s.validHost(r.Host) {
+			http.Error(w, "forbidden", http.StatusForbidden)
+			return
+		}
+		s.mux.ServeHTTP(w, r)
+	})
+}
+
 func (s *Server) Start() error {
-	return http.Serve(s.listener, s.mux)
+	return http.Serve(s.listener, s.Handler())
+}
+
+func (s *Server) validHost(hostHeader string) bool {
+	if hostHeader == "" {
+		return false
+	}
+	port := s.Port()
+	if port > 0 {
+		return hostHeader == fmt.Sprintf("127.0.0.1:%d", port) ||
+			strings.EqualFold(hostHeader, fmt.Sprintf("localhost:%d", port))
+	}
+	h, p, err := net.SplitHostPort(hostHeader)
+	if err != nil || p == "" {
+		return false
+	}
+	return h == "127.0.0.1" || strings.EqualFold(h, "localhost")
 }
 
 func (s *Server) requireToken(next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
+		if !s.validHost(r.Host) {
+			http.Error(w, "forbidden", http.StatusForbidden)
+			return
+		}
 		token := r.URL.Query().Get("token")
 		if token == "" {
 			auth := r.Header.Get("Authorization")
@@ -102,7 +136,7 @@ func (s *Server) requireToken(next http.HandlerFunc) http.HandlerFunc {
 				token = strings.TrimPrefix(auth, "Bearer ")
 			}
 		}
-		if token != s.Token {
+		if s.Token == "" || subtle.ConstantTimeCompare([]byte(token), []byte(s.Token)) != 1 {
 			http.Error(w, "unauthorized", http.StatusUnauthorized)
 			return
 		}

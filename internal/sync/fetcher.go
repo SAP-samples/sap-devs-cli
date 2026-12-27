@@ -10,10 +10,121 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	gosync "sync"
+	"time"
 )
 
+var trustedGitHubHosts = map[string]bool{
+	"github.com":                true,
+	"api.github.com":            true,
+	"codeload.github.com":       true,
+	"raw.githubusercontent.com": true,
+}
+
+// IsTrustedGitHubURL reports whether u is an https:// URL on an official GitHub host,
+// *.github.tools.sap, or the configured GITHUB_ENTERPRISE_HOST.
+func IsTrustedGitHubURL(u *url.URL) bool {
+	if u == nil || u.Scheme != "https" || u.User != nil || u.Host == "" {
+		return false
+	}
+	host := strings.ToLower(strings.TrimSuffix(u.Hostname(), "."))
+	if host == "" {
+		return false
+	}
+	if trustedGitHubHosts[host] {
+		return true
+	}
+	if host == "github.tools.sap" || strings.HasSuffix(host, ".github.tools.sap") {
+		return true
+	}
+	if ghe := normalizeGHEHost(os.Getenv("GITHUB_ENTERPRISE_HOST")); ghe != "" {
+		if host == ghe || host == "api."+ghe || host == "codeload."+ghe || host == "raw."+ghe {
+			return true
+		}
+	}
+	return false
+}
+
+// IsTrustedGitHubURLString parses rawURL and reports whether it is eligible to receive
+// the user's GitHub authentication token.
+func IsTrustedGitHubURLString(rawURL string) bool {
+	u, err := url.Parse(strings.TrimSpace(rawURL))
+	if err != nil {
+		return false
+	}
+	return IsTrustedGitHubURL(u)
+}
+
+func normalizeGHEHost(raw string) string {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return ""
+	}
+	if strings.Contains(s, "://") {
+		if u, err := url.Parse(s); err == nil {
+			s = u.Hostname()
+		}
+	} else if idx := strings.IndexByte(s, '/'); idx >= 0 {
+		s = s[:idx]
+	}
+	if idx := strings.IndexByte(s, ':'); idx >= 0 {
+		s = s[:idx]
+	}
+	s = strings.ToLower(strings.TrimSuffix(strings.TrimSpace(s), "."))
+	if s == "" || strings.HasPrefix(s, ".") || strings.ContainsAny(s, "* \t\r\n/\\@") {
+		return ""
+	}
+	return s
+}
+
+func newArchiveHTTPClient(transport http.RoundTripper) *http.Client {
+	return &http.Client{
+		Timeout:   2 * time.Minute,
+		Transport: transport,
+		CheckRedirect: func(req *http.Request, via []*http.Request) error {
+			if len(via) >= 10 {
+				return fmt.Errorf("stopped after 10 redirects")
+			}
+			if !IsTrustedGitHubURL(req.URL) {
+				req.Header.Del("Authorization")
+			} else if len(via) > 0 {
+				if auth := via[0].Header.Get("Authorization"); auth != "" && req.Header.Get("Authorization") == "" && IsTrustedGitHubURL(via[0].URL) {
+					req.Header.Set("Authorization", auth)
+				}
+			}
+			return nil
+		},
+	}
+}
+
+var (
+	archiveClientMu   gosync.RWMutex
+	archiveHTTPClient = newArchiveHTTPClient(nil)
+)
+
+// SetArchiveTransportForTest swaps the underlying RoundTripper on the archive HTTP client
+// while preserving redirect token-stripping rules. Returns a restore callback.
+func SetArchiveTransportForTest(rt http.RoundTripper) func() {
+	archiveClientMu.Lock()
+	prev := archiveHTTPClient
+	archiveHTTPClient = newArchiveHTTPClient(rt)
+	archiveClientMu.Unlock()
+	return func() {
+		archiveClientMu.Lock()
+		archiveHTTPClient = prev
+		archiveClientMu.Unlock()
+	}
+}
+
+func currentArchiveHTTPClient() *http.Client {
+	archiveClientMu.RLock()
+	defer archiveClientMu.RUnlock()
+	return archiveHTTPClient
+}
+
 // FetchArchive downloads a zip archive from rawURL and extracts it to destDir.
-// If token is non-empty it is sent as an Authorization header.
+// If token is non-empty and rawURL targets an allowlisted GitHub/GHE host over https://,
+// it is sent as an Authorization header (and stripped on redirects to foreign hosts).
 // Existing files are overwritten; directories are created as needed.
 // GitHub/GitLab archives include a top-level directory prefix which is stripped.
 func FetchArchive(rawURL, destDir, token string) error {
@@ -22,11 +133,16 @@ func FetchArchive(rawURL, destDir, token string) error {
 		return fmt.Errorf("parse URL: %w", err)
 	}
 
-	resp, err := doArchiveRequest(rawURL, token)
+	effectiveToken := ""
+	if token != "" && IsTrustedGitHubURL(parsedURL) {
+		effectiveToken = token
+	}
+
+	resp, err := doArchiveRequest(rawURL, effectiveToken)
 	if err != nil {
 		return err
 	}
-	if token != "" && (resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden || resp.StatusCode == http.StatusNotFound) {
+	if effectiveToken != "" && (resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden || resp.StatusCode == http.StatusNotFound) {
 		resp.Body.Close()
 		resp, err = doArchiveRequest(rawURL, "")
 		if err != nil {
@@ -88,10 +204,10 @@ func doArchiveRequest(rawURL, token string) (*http.Response, error) {
 	if err != nil {
 		return nil, fmt.Errorf("create request: %w", err)
 	}
-	if token != "" {
+	if token != "" && IsTrustedGitHubURL(req.URL) {
 		req.Header.Set("Authorization", "token "+token)
 	}
-	resp, err := http.DefaultClient.Do(req)
+	resp, err := currentArchiveHTTPClient().Do(req)
 	if err != nil {
 		return nil, fmt.Errorf("fetch %s: %w", rawURL, err)
 	}

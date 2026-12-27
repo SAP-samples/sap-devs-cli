@@ -2,11 +2,15 @@ package mcpserver
 
 import (
 	"context"
+	"crypto/tls"
+	"crypto/x509"
 	"encoding/base64"
 	"encoding/json"
-	"fmt"
+	"net"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"testing"
 
 	"github.com/SAP-samples/sap-devs-cli/internal/tutorials"
@@ -275,18 +279,41 @@ var testPNG = func() []byte {
 	return b
 }()
 
+func withMockTutorialImageTLSServer(t *testing.T, handler http.Handler) {
+	t.Helper()
+	srv := httptest.NewTLSServer(handler)
+	t.Cleanup(srv.Close)
+
+	pool := x509.NewCertPool()
+	pool.AddCert(srv.Certificate())
+
+	restore := tutorials.SetImageTransportHooksForTest(
+		func(ctx context.Context, host string) ([]net.IPAddr, error) {
+			return []net.IPAddr{{IP: net.ParseIP("185.199.108.133")}}, nil
+		},
+		func(ctx context.Context, network, _ string) (net.Conn, error) {
+			var d net.Dialer
+			return d.DialContext(ctx, network, srv.Listener.Addr().String())
+		},
+		&tls.Config{
+			RootCAs:            pool,
+			InsecureSkipVerify: true,
+		},
+	)
+	t.Cleanup(restore)
+}
+
 func TestGetTutorialStep_IncludesImages(t *testing.T) {
-	imgSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	withMockTutorialImageTLSServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "image/png")
-		w.Write(testPNG)
+		_, _ = w.Write(testPNG)
 	}))
-	defer imgSrv.Close()
 
 	deps := tutorialExecDeps(t)
 	tut, _ := tutorials.LoadContent(deps.CacheDir, "cap-getting-started")
-	tut.Steps[0].Content = fmt.Sprintf("Install CDS:\n\n![cds commands](%s/cds_commands.png)\n", imgSrv.URL)
+	tut.Steps[0].Content = "Install CDS:\n\n![cds commands](https://raw.githubusercontent.com/sap-tutorials/test-repo/main/tutorials/cap-getting-started/cds_commands.png)\n"
 	tut.Repo = "test-repo"
-	tutorials.SaveContent(deps.CacheDir, tut)
+	require.NoError(t, tutorials.SaveContent(deps.CacheDir, tut))
 
 	handler := getTutorialStepHandler(deps)
 	req := mcp.CallToolRequest{}
@@ -331,18 +358,17 @@ func TestGetTutorialStep_ExcludesImages(t *testing.T) {
 }
 
 func TestGetTutorialImage_Valid(t *testing.T) {
-	imgSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	withMockTutorialImageTLSServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "image/png")
-		w.Write(testPNG)
+		_, _ = w.Write(testPNG)
 	}))
-	defer imgSrv.Close()
 
 	deps := tutorialExecDeps(t)
 	handler := getTutorialImageHandler(deps)
 
 	req := mcp.CallToolRequest{}
 	req.Params.Arguments = map[string]any{
-		"url":  imgSrv.URL + "/screenshot.png",
+		"url":  "https://raw.githubusercontent.com/sap-tutorials/Tutorials-en/main/tutorials/cap-getting-started/screenshot.png",
 		"slug": "cap-getting-started",
 	}
 	result, err := handler(context.Background(), req)
@@ -358,20 +384,71 @@ func TestGetTutorialImage_Valid(t *testing.T) {
 }
 
 func TestGetTutorialImage_BadURL(t *testing.T) {
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	withMockTutorialImageTLSServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r)
 	}))
-	defer srv.Close()
 
 	deps := tutorialExecDeps(t)
 	handler := getTutorialImageHandler(deps)
 
 	req := mcp.CallToolRequest{}
 	req.Params.Arguments = map[string]any{
-		"url":  srv.URL + "/missing.png",
+		"url":  "https://raw.githubusercontent.com/sap-tutorials/Tutorials-en/main/tutorials/cap-getting-started/missing.png",
 		"slug": "cap-getting-started",
 	}
 	result, err := handler(context.Background(), req)
 	require.NoError(t, err)
 	assert.True(t, result.IsError)
+}
+
+func TestGetTutorialImage_RejectsUnknownAndTraversalSlug(t *testing.T) {
+	parentDir := t.TempDir()
+	deps := tutorialExecDeps(t)
+	deps.CacheDir = filepath.Join(parentDir, "cache")
+	require.NoError(t, os.MkdirAll(deps.CacheDir, 0755))
+
+	handler := getTutorialImageHandler(deps)
+
+	for _, badSlug := range []string{"../../outside", "../escape", "unknown-slug", "UPPER-SLUG"} {
+		req := mcp.CallToolRequest{}
+		req.Params.Arguments = map[string]any{
+			"url":  "https://raw.githubusercontent.com/sap-tutorials/Tutorials-en/main/tutorials/cap-getting-started/a.png",
+			"slug": badSlug,
+		}
+		result, err := handler(context.Background(), req)
+		require.NoError(t, err)
+		assert.True(t, result.IsError, "slug %q must fail", badSlug)
+	}
+
+	entries, err := os.ReadDir(parentDir)
+	require.NoError(t, err)
+	require.Len(t, entries, 1)
+	assert.Equal(t, "cache", entries[0].Name())
+}
+
+func TestGetTutorialImage_RejectsSSRFHostsAndLoopback(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "image/png")
+		_, _ = w.Write(testPNG)
+	}))
+	defer srv.Close()
+
+	deps := tutorialExecDeps(t)
+	handler := getTutorialImageHandler(deps)
+
+	for _, badURL := range []string{
+		srv.URL + "/secret.png",
+		"http://169.254.169.254/latest/meta-data/",
+		"https://evil.example.com/a.png",
+		"../../secret.png",
+	} {
+		req := mcp.CallToolRequest{}
+		req.Params.Arguments = map[string]any{
+			"url":  badURL,
+			"slug": "cap-getting-started",
+		}
+		result, err := handler(context.Background(), req)
+		require.NoError(t, err)
+		assert.True(t, result.IsError, "URL %q must be rejected", badURL)
+	}
 }

@@ -109,10 +109,11 @@ func ParseConstraintForTest(required, found string) bool {
 type CheckStatus string
 
 const (
-	StatusOK      CheckStatus = "ok"
-	StatusFail    CheckStatus = "fail"
-	StatusMissing CheckStatus = "missing"
-	StatusUnknown CheckStatus = "unknown" // required is "latest"
+	StatusOK        CheckStatus = "ok"
+	StatusFail      CheckStatus = "fail"
+	StatusMissing   CheckStatus = "missing"
+	StatusUnknown   CheckStatus = "unknown"   // required is "latest"
+	StatusUntrusted CheckStatus = "untrusted" // skipped because project directory is untrusted
 )
 
 // ToolResult holds the outcome of checking a single tool.
@@ -127,9 +128,55 @@ type ToolResult struct {
 // the combined stdout+stderr output.
 type Runner func(command string) (string, error)
 
+// CollectPackTools flattens ToolDef entries across packs while inheriting pack-level
+// layer/trust provenance and partitioning trusted vs untrusted project-layer tools.
+func CollectPackTools(packs []*Pack, projectTrusted bool) (trusted []ToolDef, skippedUntrusted []ToolDef) {
+	seenTrusted := make(map[string]bool)
+	seenSkipped := make(map[string]bool)
+	for _, p := range packs {
+		if p == nil {
+			continue
+		}
+		for _, t := range p.Tools {
+			if t.Layer == "" && p.Layer != "" {
+				t.Layer = p.Layer
+				t.Trusted = p.Trusted
+			}
+			if t.Layer == LayerProject && projectTrusted {
+				t.Trusted = true
+			}
+			if t.PackID == "" {
+				t.PackID = p.ID
+			}
+			if !t.IsTrusted() {
+				if !seenSkipped[t.ID] {
+					seenSkipped[t.ID] = true
+					skippedUntrusted = append(skippedUntrusted, t)
+				}
+				continue
+			}
+			if !seenTrusted[t.ID] {
+				seenTrusted[t.ID] = true
+				trusted = append(trusted, t)
+			}
+		}
+	}
+	return trusted, skippedUntrusted
+}
+
 // CheckTool runs the tool's detect command via run, extracts the version using
 // the tool's regex pattern, and compares it against tool.Required.
+// Untrusted project-layer tools and commands containing path separators in the
+// executable name are never executed.
 func CheckTool(tool ToolDef, run Runner) ToolResult {
+	if !tool.IsTrusted() {
+		return ToolResult{Tool: tool, Status: StatusUntrusted}
+	}
+	parts := strings.Fields(tool.Detect.Command)
+	if len(parts) == 0 || strings.ContainsAny(parts[0], `/\`) || strings.Contains(parts[0], "..") {
+		return ToolResult{Tool: tool, Status: StatusMissing}
+	}
+
 	output, err := run(tool.Detect.Command)
 	if err != nil {
 		return ToolResult{Tool: tool, Status: StatusMissing}
@@ -155,11 +202,15 @@ func CheckTool(tool ToolDef, run Runner) ToolResult {
 	return ToolResult{Tool: tool, Status: StatusFail, Found: found}
 }
 
-// CheckTools runs CheckTool for each tool, deduplicating by ID (first seen wins).
+// CheckTools runs CheckTool for each trusted tool, deduplicating by ID (first seen wins).
+// Untrusted project-layer tools are skipped and never executed.
 func CheckTools(tools []ToolDef, run Runner) []ToolResult {
 	seen := make(map[string]bool)
 	var results []ToolResult
 	for _, t := range tools {
+		if !t.IsTrusted() {
+			continue
+		}
 		if seen[t.ID] {
 			continue
 		}

@@ -4,11 +4,48 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"time"
 
 	"gopkg.in/yaml.v3"
 )
+
+// Content layer provenance identifiers, ordered from highest to lowest trust.
+const (
+	LayerOfficial = "official"
+	LayerCompany  = "company"
+	LayerUser     = "user"
+	LayerProject  = "project"
+)
+
+var skillIDRE = regexp.MustCompile(`^[a-z0-9][a-z0-9-]*$`)
+
+// ValidateSkillID checks that a skill identifier uses only lowercase ASCII
+// letters, digits, and hyphens, starting with an alphanumeric character.
+func ValidateSkillID(id string) error {
+	if !skillIDRE.MatchString(id) {
+		return fmt.Errorf("invalid skill ID %q: must match ^[a-z0-9][a-z0-9-]*$", id)
+	}
+	return nil
+}
+
+// LayerRank returns a numeric trust rank for layer provenance comparisons.
+// Higher numbers represent higher trust (official > company > user > project).
+func LayerRank(layer string) int {
+	switch layer {
+	case "", LayerOfficial:
+		return 4
+	case LayerCompany:
+		return 3
+	case LayerUser:
+		return 2
+	case LayerProject:
+		return 1
+	default:
+		return 0
+	}
+}
 
 // Pack is a named bundle of SAP knowledge for a specific domain.
 type Pack struct {
@@ -22,6 +59,8 @@ type Pack struct {
 	Base             bool
 	Additive         bool
 	AdditivePosition string // "before" | "after"; normalised to "after" if empty
+	Layer            string `yaml:"-"` // "official" | "company" | "user" | "project"
+	Trusted          bool   `yaml:"-"` // for LayerProject, true only when directory is trusted
 
 	Context    VerbositySections
 	Resources  []Resource
@@ -58,6 +97,45 @@ type Pack struct {
 	Versions map[string]string
 }
 
+// IsTrusted reports whether executable definitions on this pack are trusted.
+func (p *Pack) IsTrusted() bool {
+	return p == nil || p.Layer != LayerProject || p.Trusted
+}
+
+// StampLayer assigns layer provenance and trust state to the pack and all of its items.
+func (p *Pack) StampLayer(layer string, trusted bool) {
+	if p == nil {
+		return
+	}
+	p.Layer = layer
+	p.Trusted = trusted
+	for i := range p.Resources {
+		p.Resources[i].Layer = layer
+	}
+	for i := range p.Tools {
+		p.Tools[i].Layer = layer
+		p.Tools[i].Trusted = trusted
+		if p.Tools[i].PackID == "" {
+			p.Tools[i].PackID = p.ID
+		}
+	}
+	for i := range p.MCPServers {
+		p.MCPServers[i].Layer = layer
+		p.MCPServers[i].Trusted = trusted
+	}
+	for i := range p.Tips {
+		p.Tips[i].Layer = layer
+	}
+	for i := range p.Hooks {
+		p.Hooks[i].Layer = layer
+		p.Hooks[i].Trusted = trusted
+	}
+	for i := range p.Skills {
+		p.Skills[i].Layer = layer
+		p.Skills[i].Trusted = trusted
+	}
+}
+
 // Resource is a curated link within a pack.
 type Resource struct {
 	ID       string   `yaml:"id"`
@@ -66,7 +144,8 @@ type Resource struct {
 	Type     string   `yaml:"type"`
 	Tags     []string `yaml:"tags"`
 	Advocate string   `yaml:"advocate,omitempty"`
-	PackID   string   // set at load time, not in YAML
+	PackID   string   `yaml:"-"` // set at load time, not in YAML
+	Layer    string   `yaml:"-"`
 }
 
 // ToolDef is an entry in the tool catalog with version detection rules.
@@ -77,6 +156,14 @@ type ToolDef struct {
 	Detect   ToolDetect        `yaml:"detect"`
 	Install  map[string]string `yaml:"install"`
 	Docs     string            `yaml:"docs"`
+	PackID   string            `yaml:"-"`
+	Layer    string            `yaml:"-"`
+	Trusted  bool              `yaml:"-"`
+}
+
+// IsTrusted reports whether this tool's detect command comes from a trusted layer.
+func (t ToolDef) IsTrusted() bool {
+	return t.Layer != LayerProject || t.Trusted
 }
 
 // ToolDetect holds the command and regex to detect an installed tool's version.
@@ -87,12 +174,20 @@ type ToolDetect struct {
 
 // MCPServer defines an installable MCP server for this pack's domain.
 type MCPServer struct {
-	ID          string     `yaml:"id"`
-	Name        string     `yaml:"name"`
-	Description string     `yaml:"description"`
-	Install     MCPInstall `yaml:"install"`
-	Hosts       []string   `yaml:"hosts"`
-	PackID      string     // set at load time, not in YAML
+	ID                  string     `yaml:"id"`
+	Name                string     `yaml:"name"`
+	Description         string     `yaml:"description"`
+	Install             MCPInstall `yaml:"install"`
+	Hosts               []string   `yaml:"hosts"`
+	PackID              string     `yaml:"-"` // set at load time, not in YAML
+	Layer               string     `yaml:"-"`
+	Trusted             bool       `yaml:"-"`
+	OverriddenFromLayer string     `yaml:"-"` // non-empty if a lower-trust layer shadowed a higher-trust server ID
+}
+
+// IsTrusted reports whether this MCP server definition comes from a trusted layer.
+func (s MCPServer) IsTrusted() bool {
+	return s.Layer != LayerProject || s.Trusted
 }
 
 // MCPInstall defines how to run the MCP server.
@@ -108,6 +203,7 @@ type Tip struct {
 	Content string
 	Tags    []string
 	PackID  string
+	Layer   string
 }
 
 // HookDef declares a hook command to wire into an AI tool's event system.
@@ -116,7 +212,14 @@ type HookDef struct {
 	Event   string   `yaml:"event"`
 	Command string   `yaml:"command"`
 	Tools   []string `yaml:"tools"`
-	PackID  string   // set at load time, not in YAML
+	PackID  string   `yaml:"-"` // set at load time, not in YAML
+	Layer   string   `yaml:"-"`
+	Trusted bool     `yaml:"-"`
+}
+
+// IsTrusted reports whether this hook definition comes from a trusted layer.
+func (h HookDef) IsTrusted() bool {
+	return h.Layer != LayerProject || h.Trusted
 }
 
 // SkillDef declares an installable skill file for an AI tool.
@@ -126,8 +229,15 @@ type SkillDef struct {
 	Description string   `yaml:"description"`
 	File        string   `yaml:"file"`
 	Tools       []string `yaml:"tools"`
-	Content     string
-	PackID      string
+	Content     string   `yaml:"-"`
+	PackID      string   `yaml:"-"`
+	Layer       string   `yaml:"-"`
+	Trusted     bool     `yaml:"-"`
+}
+
+// IsTrusted reports whether this skill definition comes from a trusted layer.
+func (s SkillDef) IsTrusted() bool {
+	return s.Layer != LayerProject || s.Trusted
 }
 
 // Influencer is a community influencer or thought leader within a pack.
@@ -417,13 +527,20 @@ func LoadPack(packDir string, lang string) (*Pack, error) {
 		}
 	}
 	if data, err := os.ReadFile(filepath.Join(packDir, "skills.yaml")); err == nil {
-		_ = yaml.Unmarshal(data, &pack.Skills)
+		if err := yaml.Unmarshal(data, &pack.Skills); err != nil {
+			return nil, fmt.Errorf("parse skills.yaml in %s: %w", pack.ID, err)
+		}
 		for i := range pack.Skills {
+			if err := ValidateSkillID(pack.Skills[i].ID); err != nil {
+				return nil, fmt.Errorf("pack %s: %w", pack.ID, err)
+			}
 			pack.Skills[i].PackID = pack.ID
 			if pack.Skills[i].File != "" {
-				if sc, readErr := os.ReadFile(filepath.Join(packDir, pack.Skills[i].File)); readErr == nil {
-					pack.Skills[i].Content = string(sc)
+				sc, readErr := readContainedSkillFile(packDir, pack.Skills[i].File)
+				if readErr != nil {
+					return nil, fmt.Errorf("pack %s skill %q: %w", pack.ID, pack.Skills[i].ID, readErr)
 				}
+				pack.Skills[i].Content = sc
 			}
 		}
 	}
@@ -513,6 +630,9 @@ func LoadPack(packDir string, lang string) (*Pack, error) {
 	}
 	if data, err := os.ReadFile(filepath.Join(packDir, "tools.yaml")); err == nil {
 		_ = yaml.Unmarshal(data, &pack.Tools)
+		for i := range pack.Tools {
+			pack.Tools[i].PackID = pack.ID
+		}
 	}
 	if data, err := os.ReadFile(filepath.Join(packDir, "mcp.yaml")); err == nil {
 		_ = yaml.Unmarshal(data, &pack.MCPServers)
@@ -576,4 +696,79 @@ func parseTips(md string) []Tip {
 		}
 	}
 	return tips
+}
+
+// readContainedSkillFile reads relFile from within packDir, rejecting path traversal
+// (".."), rooted paths, and symlinks pointing outside packDir.
+func readContainedSkillFile(packDir, relFile string) (string, error) {
+	norm := filepath.FromSlash(relFile)
+	if !filepath.IsLocal(norm) || strings.HasPrefix(relFile, "/") || strings.HasPrefix(relFile, `\`) || strings.Contains(relFile, "..") {
+		return "", fmt.Errorf("skill file %q escapes pack directory", relFile)
+	}
+	absPackDir, err := filepath.Abs(packDir)
+	if err != nil {
+		return "", err
+	}
+	realPackDir, err := filepath.EvalSymlinks(absPackDir)
+	if err != nil {
+		return "", err
+	}
+
+	candidate := filepath.Join(realPackDir, norm)
+	if !isContainedSubpath(realPackDir, candidate) {
+		return "", fmt.Errorf("skill file %q escapes pack directory", relFile)
+	}
+
+	// Walk existing ancestor directories so an intermediate directory symlink
+	// escaping packDir is rejected even if the leaf file does not exist.
+	cur := realPackDir
+	for _, seg := range strings.Split(filepath.Clean(norm), string(filepath.Separator)) {
+		cur = filepath.Join(cur, seg)
+		if _, lerr := os.Lstat(cur); os.IsNotExist(lerr) {
+			return "", nil
+		} else if lerr != nil {
+			return "", lerr
+		}
+		realCur, rerr := filepath.EvalSymlinks(cur)
+		if rerr != nil {
+			return "", fmt.Errorf("skill file %q has invalid symlink: %w", relFile, rerr)
+		}
+		if !isContainedSubpath(realPackDir, realCur) {
+			return "", fmt.Errorf("skill file %q symlink escapes pack directory", relFile)
+		}
+	}
+
+	realTarget, err := filepath.EvalSymlinks(candidate)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return "", nil
+		}
+		return "", err
+	}
+	if !isContainedSubpath(realPackDir, realTarget) {
+		return "", fmt.Errorf("skill file %q symlink escapes pack directory", relFile)
+	}
+	info, err := os.Stat(realTarget)
+	if err != nil {
+		return "", err
+	}
+	if !info.Mode().IsRegular() {
+		return "", fmt.Errorf("skill file %q is not a regular file", relFile)
+	}
+	data, err := os.ReadFile(realTarget)
+	if err != nil {
+		return "", err
+	}
+	return string(data), nil
+}
+
+func isContainedSubpath(base, target string) bool {
+	rel, err := filepath.Rel(base, target)
+	if err != nil {
+		return false
+	}
+	if rel == "." || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+		return false
+	}
+	return filepath.IsLocal(rel)
 }

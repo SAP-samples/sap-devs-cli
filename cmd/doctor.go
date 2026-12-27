@@ -8,12 +8,12 @@ import (
 	"runtime"
 	"strings"
 
-	"github.com/spf13/cobra"
 	"github.com/SAP-samples/sap-devs-cli/internal/config"
 	"github.com/SAP-samples/sap-devs-cli/internal/content"
 	"github.com/SAP-samples/sap-devs-cli/internal/i18n"
 	"github.com/SAP-samples/sap-devs-cli/internal/project"
 	"github.com/SAP-samples/sap-devs-cli/internal/xdg"
+	"github.com/spf13/cobra"
 )
 
 // profileActive is the sentinel value for --profile that means "use the configured profile".
@@ -79,9 +79,17 @@ var doctorCmd = &cobra.Command{
 
 		// Collect all tools across packs
 		if !doctorProjectOnly {
-			var tools []content.ToolDef
-			for _, p := range packs {
-				tools = append(tools, p.Tools...)
+			tools, skippedUntrusted := content.CollectPackTools(packs, loader.ProjectTrusted)
+			if len(skippedUntrusted) > 0 {
+				ids := make([]string, len(skippedUntrusted))
+				for i, s := range skippedUntrusted {
+					ids[i] = s.ID
+				}
+				fmt.Fprintf(
+					cmd.ErrOrStderr(),
+					"sap-devs: warning: skipping %d untrusted project-layer tool(s) (%s) from .sap-devs — run 'sap-devs trust' to trust this project directory\n",
+					len(skippedUntrusted), strings.Join(ids, ", "),
+				)
 			}
 
 			if len(tools) == 0 {

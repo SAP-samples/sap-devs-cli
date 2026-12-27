@@ -114,19 +114,20 @@ var mcpServeCmd = &cobra.Command{
 		}
 
 		deps := mcpserver.Deps{
-			Packs:         packs,
-			Profile:       activeProfile,
-			TutorialIndex: tutorialIndex,
-			LearningIndex: learningIndex,
-			CacheDir:      paths.CacheDir,
-			ConfigDir:     paths.ConfigDir,
-			DataDir:       paths.DataDir,
-			Version:       Version,
-			Cwd:           cwd,
-			CFClient:      cfClient,
-			BTPClient:     btpClient,
-			CFConfigPath:  cfConfigPath,
-			HostedClient:  hostedClient,
+			Packs:          packs,
+			Profile:        activeProfile,
+			TutorialIndex:  tutorialIndex,
+			LearningIndex:  learningIndex,
+			CacheDir:       paths.CacheDir,
+			ConfigDir:      paths.ConfigDir,
+			DataDir:        paths.DataDir,
+			Version:        Version,
+			Cwd:            cwd,
+			ProjectTrusted: loader.ProjectTrusted,
+			CFClient:       cfClient,
+			BTPClient:      btpClient,
+			CFConfigPath:   cfConfigPath,
+			HostedClient:   hostedClient,
 		}
 
 		s := mcpserver.NewServer(deps)
