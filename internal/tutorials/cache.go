@@ -61,6 +61,9 @@ func IndexCacheAge(cacheDir string) time.Duration {
 
 // SaveContent writes a parsed tutorial to the content cache.
 func SaveContent(cacheDir string, tut *Tutorial) error {
+	if err := ValidateSlug(tut.Slug); err != nil {
+		return err
+	}
 	dir := filepath.Join(tutorialsDir(cacheDir), "content")
 	if err := os.MkdirAll(dir, 0755); err != nil {
 		return err
@@ -74,6 +77,9 @@ func SaveContent(cacheDir string, tut *Tutorial) error {
 
 // LoadContent reads a parsed tutorial from the content cache.
 func LoadContent(cacheDir, slug string) (*Tutorial, error) {
+	if err := ValidateSlug(slug); err != nil {
+		return nil, err
+	}
 	data, err := os.ReadFile(filepath.Join(tutorialsDir(cacheDir), "content", slug+".json"))
 	if err != nil {
 		return nil, err

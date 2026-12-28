@@ -5,11 +5,25 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 )
 
 const markerFmt = "<!-- sap-devs:start:%s -->"
 const markerEndFmt = "<!-- sap-devs:end:%s -->"
+
+var fenceMarkerPrefixRE = regexp.MustCompile(`(?i)<!--(\s*sap-devs\s*:\s*(?:start|end))`)
+
+// SanitizeFenceMarkers neutralizes literal sap-devs start/end HTML comment markers
+// inside rendered content so injected content cannot break out of a managed section
+// and survive uninstall.
+func SanitizeFenceMarkers(content string) string {
+	sanitized := content
+	for fenceMarkerPrefixRE.MatchString(sanitized) {
+		sanitized = fenceMarkerPrefixRE.ReplaceAllString(sanitized, "&lt;!--$1")
+	}
+	return sanitized
+}
 
 type sectionStatus int
 
@@ -42,7 +56,8 @@ func findSection(content, start, end string) (startIdx, endIdx int, status secti
 func ReplaceSection(filePath, section, content string, dryRun bool) error {
 	start := fmt.Sprintf(markerFmt, section)
 	end := fmt.Sprintf(markerEndFmt, section)
-	block := start + "\n" + strings.TrimRight(content, "\n") + "\n" + end + "\n"
+	safeContent := SanitizeFenceMarkers(content)
+	block := start + "\n" + strings.TrimRight(safeContent, "\n") + "\n" + end + "\n"
 
 	if dryRun {
 		fmt.Printf("[dry-run] would write section %q to %s\n", section, filePath)

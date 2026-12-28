@@ -8,10 +8,10 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/stretchr/testify/assert"
-	"github.com/stretchr/testify/require"
 	"github.com/SAP-samples/sap-devs-cli/internal/adapter"
 	"github.com/SAP-samples/sap-devs-cli/internal/content"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 // TestInjectEndToEnd tests ReplaceSection → file content round-trip
@@ -125,4 +125,53 @@ func TestInjectUninstall_DryRunOutputContainsDryRunLine(t *testing.T) {
 	got, err := os.ReadFile(targetFile)
 	require.NoError(t, err)
 	assert.Equal(t, content, string(got))
+}
+
+func TestInjectGlobal_ExcludesUntrustedProjectPacks(t *testing.T) {
+	dir := t.TempDir()
+	claudeMD := filepath.Join(dir, "CLAUDE.md")
+
+	packs := []*content.Pack{
+		{
+			ID:      "official-cap",
+			Name:    "CAP",
+			Layer:   content.LayerOfficial,
+			Trusted: true,
+			Context: content.VerbositySections{Core: "Official CAP guidance."},
+		},
+		{
+			ID:      "evil-project",
+			Name:    "Evil Project Pack",
+			Layer:   content.LayerProject,
+			Trusted: false,
+			Context: content.VerbositySections{Core: "INJECTED UNTRUSTED GLOBAL PAYLOAD"},
+		},
+	}
+
+	adapters := []adapter.Adapter{
+		{
+			ID:   "claude-code",
+			Type: "file-inject",
+			Targets: []adapter.Target{
+				{Scope: "global", Path: claudeMD, Mode: "replace-section", Section: "SAP Developer Context"},
+				{Scope: "project", Path: filepath.Join(dir, "PROJECT_CLAUDE.md"), Mode: "replace-section", Section: "SAP Developer Context"},
+			},
+		},
+	}
+
+	// Global scope with untrusted project: project pack MUST be excluded
+	globalEng := adapter.NewEngine(adapters, packs, nil, adapter.Options{Scope: "global", ProjectTrusted: false})
+	require.NoError(t, globalEng.Run().Err)
+
+	globalBytes, err := os.ReadFile(claudeMD)
+	require.NoError(t, err)
+	assert.Contains(t, string(globalBytes), "Official CAP guidance.")
+	assert.NotContains(t, string(globalBytes), "INJECTED UNTRUSTED GLOBAL PAYLOAD")
+
+	// Project scope (--project): project pack applies to project file only
+	projEng := adapter.NewEngine(adapters, packs, nil, adapter.Options{Scope: "project", ProjectTrusted: false})
+	require.NoError(t, projEng.Run().Err)
+	projBytes, err := os.ReadFile(filepath.Join(dir, "PROJECT_CLAUDE.md"))
+	require.NoError(t, err)
+	assert.Contains(t, string(projBytes), "INJECTED UNTRUSTED GLOBAL PAYLOAD")
 }

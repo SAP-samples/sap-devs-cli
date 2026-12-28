@@ -15,23 +15,24 @@ import (
 
 // RunResult holds the outcome of an Engine.Run() call.
 type RunResult struct {
-	Found    int   // sections/files removed in live mode
-	DryFound int   // sections/files that would be removed in dry-run mode
+	Found    int // sections/files removed in live mode
+	DryFound int // sections/files that would be removed in dry-run mode
 	Err      error
 }
 
 // Options controls inject scope, filtering, dry-run, and stats behaviour.
 type Options struct {
-	Scope      string                 // "global" | "project"
-	ToolFilter string                 // if non-empty, only run this adapter ID
-	DryRun     bool
-	Stats      bool
-	Out        io.Writer              // for stats/warning output; nil → io.Discard
-	Dynamic    *content.DynamicContext // nil = no dynamic section
-	Uninstall  bool
+	Scope          string // "global" | "project"
+	ProjectTrusted bool   // true when project directory is explicitly trusted
+	ToolFilter     string // if non-empty, only run this adapter ID
+	DryRun         bool
+	Stats          bool
+	Out            io.Writer               // for stats/warning output; nil → io.Discard
+	Dynamic        *content.DynamicContext // nil = no dynamic section
+	Uninstall      bool
 	// Lang is the active language for i18n. Always use e.opts.Lang inside engine code.
-	Lang       string
-	Verbosity  string // CLI override; empty = use adapter default
+	Lang      string
+	Verbosity string // CLI override; empty = use adapter default
 }
 
 // Engine runs injection for a set of adapters, rendering per-adapter with its own budget.
@@ -74,10 +75,28 @@ func resolveVerbosity(opts Options, a Adapter) string {
 	return "full"
 }
 
+func (e *Engine) effectivePacks() []*content.Pack {
+	if e.packs == nil {
+		return nil
+	}
+	if e.opts.Scope != "global" || e.opts.ProjectTrusted {
+		return e.packs
+	}
+	filtered := make([]*content.Pack, 0, len(e.packs))
+	for _, p := range e.packs {
+		if p != nil && p.Layer == content.LayerProject && !p.Trusted {
+			continue
+		}
+		filtered = append(filtered, p)
+	}
+	return filtered
+}
+
 // Run dispatches to the appropriate handler for each adapter.
 func (e *Engine) Run() RunResult {
 	var result RunResult
 	var stats []adapterStats
+	activePacks := e.effectivePacks()
 
 	for _, a := range e.adapters {
 		if e.opts.ToolFilter != "" && a.ID != e.opts.ToolFilter {
@@ -99,7 +118,7 @@ func (e *Engine) Run() RunResult {
 			maxBytes = a.MaxTokens * 4
 		}
 		verbosity := resolveVerbosity(e.opts, a)
-		trimmed := content.TrimPacks(e.packs, maxBytes, verbosity)
+		trimmed := content.TrimPacks(activePacks, maxBytes, verbosity)
 		// Note: when base packs exist, TrimPacks always returns at least those packs,
 		// so len(trimmed) == 0 only occurs when no base packs are configured and the
 		// budget is too small for all non-base packs.
@@ -166,8 +185,8 @@ func (e *Engine) Run() RunResult {
 				// Trimmed is true when any pack was dropped. With base packs always
 				// surviving TrimPacks, this correctly reflects whether non-base packs
 				// were dropped by budget or deduplication.
-				Trimmed:      len(trimmed) < len(e.packs),
-				Verbosity:    verbosity,
+				Trimmed:   len(trimmed) < len(activePacks),
+				Verbosity: verbosity,
 			})
 		}
 	}
@@ -257,7 +276,8 @@ func (e *Engine) runFileUninstall(a Adapter) (found, dryFound int, err error) {
 // for the given adapter. It mirrors the full pipeline in Run(): TrimPacks →
 // RenderContext → FormatOutput. Returns "" when e.packs is nil.
 func (e *Engine) renderSectionContent(a Adapter) string {
-	if e.packs == nil {
+	activePacks := e.effectivePacks()
+	if activePacks == nil {
 		return ""
 	}
 	verbosity := resolveVerbosity(e.opts, a)
@@ -265,12 +285,12 @@ func (e *Engine) renderSectionContent(a Adapter) string {
 	if maxBytes == 0 && a.MaxTokens > 0 {
 		maxBytes = a.MaxTokens * 4
 	}
-	trimmed := content.TrimPacks(e.packs, maxBytes, verbosity)
+	trimmed := content.TrimPacks(activePacks, maxBytes, verbosity)
 	if len(trimmed) == 0 && maxBytes > 0 {
 		return ""
 	}
 	ctx := content.RenderContext(trimmed, e.profile, e.opts.Dynamic, verbosity)
-	return content.FormatOutput(ctx, a.Format)
+	return SanitizeFenceMarkers(content.FormatOutput(ctx, a.Format))
 }
 
 // RenderSectionContentForTest exposes renderSectionContent for white-box tests.

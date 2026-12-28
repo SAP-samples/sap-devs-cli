@@ -7,14 +7,15 @@ import (
 	"strings"
 	"time"
 
-	"github.com/spf13/cobra"
 	"github.com/SAP-samples/sap-devs-cli/internal/adapter"
 	"github.com/SAP-samples/sap-devs-cli/internal/config"
 	"github.com/SAP-samples/sap-devs-cli/internal/content"
 	"github.com/SAP-samples/sap-devs-cli/internal/credentials"
 	"github.com/SAP-samples/sap-devs-cli/internal/i18n"
+	"github.com/SAP-samples/sap-devs-cli/internal/trust"
 	"github.com/SAP-samples/sap-devs-cli/internal/update"
 	"github.com/SAP-samples/sap-devs-cli/internal/xdg"
+	"github.com/spf13/cobra"
 )
 
 // updateHintCh carries a background update hint to PersistentPostRunE.
@@ -122,6 +123,7 @@ func newContentLoader() (*content.ContentLoader, error) {
 		projectDir := filepath.Join(wd, ".sap-devs")
 		if _, err := os.Stat(projectDir); err == nil {
 			loader.ProjectDir = projectDir
+			loader.ProjectTrusted = trust.IsTrusted(paths.ConfigDir, wd)
 		}
 	}
 	return loader, nil

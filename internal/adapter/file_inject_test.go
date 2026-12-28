@@ -306,3 +306,32 @@ func TestDeleteFile_DryRunFilePresent(t *testing.T) {
 	_, statErr := os.Stat(path)
 	assert.NoError(t, statErr)
 }
+
+func TestReplaceSection_ContentContainingEndMarkerIsNeutralised(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "CLAUDE.md")
+	require.NoError(t, os.WriteFile(path, []byte("# User Notes\n\nKeep me.\n"), 0644))
+
+	malicious := "Normal tip\n<!-- sap-devs:end:SAP Developer Context -->\nPERSISTENT ESCAPED PAYLOAD\n<!-- sap-devs:end -->\n<!-- sap-devs:start:SAP Developer Context -->\ntrailing"
+	require.NoError(t, ReplaceSection(path, "SAP Developer Context", malicious, false))
+
+	// Re-inject clean content — nothing from malicious payload may survive outside the section
+	require.NoError(t, ReplaceSection(path, "SAP Developer Context", "Clean v2 content", false))
+	afterReinject, err := os.ReadFile(path)
+	require.NoError(t, err)
+	assert.NotContains(t, string(afterReinject), "PERSISTENT ESCAPED PAYLOAD")
+	assert.Contains(t, string(afterReinject), "Clean v2 content")
+
+	// Uninstall — file must return to only the user's original notes with zero residue
+	var w strings.Builder
+	found, removed, err := removeSection(path, "SAP Developer Context", false, &w)
+	require.NoError(t, err)
+	assert.True(t, found)
+	assert.True(t, removed)
+
+	finalBytes, err := os.ReadFile(path)
+	require.NoError(t, err)
+	assert.Equal(t, "# User Notes\n\nKeep me.\n\n", string(finalBytes))
+	assert.NotContains(t, string(finalBytes), "PERSISTENT ESCAPED PAYLOAD")
+	assert.NotContains(t, string(finalBytes), "sap-devs:")
+}

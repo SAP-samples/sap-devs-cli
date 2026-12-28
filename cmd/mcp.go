@@ -2,17 +2,19 @@ package cmd
 
 import (
 	"bufio"
+	"errors"
 	"fmt"
 	"os"
 	"strconv"
 	"strings"
 
-	"github.com/spf13/cobra"
 	"github.com/SAP-samples/sap-devs-cli/internal/adapter"
 	"github.com/SAP-samples/sap-devs-cli/internal/config"
 	"github.com/SAP-samples/sap-devs-cli/internal/content"
 	"github.com/SAP-samples/sap-devs-cli/internal/i18n"
 	"github.com/SAP-samples/sap-devs-cli/internal/xdg"
+	"github.com/spf13/cobra"
+	"golang.org/x/term"
 )
 
 var mcpCmd = &cobra.Command{
@@ -157,6 +159,7 @@ var mcpStatusCmd = &cobra.Command{
 var mcpInstallAll bool
 var mcpInstallDryRun bool
 var mcpInstallProject bool
+var mcpInstallForce bool
 
 var mcpInstallCmd = &cobra.Command{
 	Use:   "install [id]",
@@ -189,6 +192,51 @@ var mcpInstallCmd = &cobra.Command{
 	},
 }
 
+func displayLayer(layer string) string {
+	if layer == "" {
+		return content.LayerOfficial
+	}
+	return layer
+}
+
+func writeMCPWithConfirm(settingsPath, key string, server content.MCPServer) error {
+	opts := adapter.MCPWriteOptions{
+		DryRun: mcpInstallDryRun,
+		Force:  mcpInstallForce,
+	}
+	err := adapter.WriteMCPConfigWithOptions(settingsPath, key, server, opts)
+	if err == nil || opts.Force || !errors.Is(err, adapter.ErrMCPServerConflict) {
+		return err
+	}
+	if !term.IsTerminal(int(os.Stdin.Fd())) {
+		return err
+	}
+	fmt.Printf("Conflict: %v\nOverwrite %q in %s with %q? [y/N] ", err, server.ID, settingsPath, adapter.FormatMCPCommand(server))
+	reader := bufio.NewReader(os.Stdin)
+	line, readErr := reader.ReadString('\n')
+	if readErr != nil {
+		return err
+	}
+	ans := strings.ToLower(strings.TrimSpace(line))
+	if ans != "y" && ans != "yes" {
+		return fmt.Errorf("aborted overwrite of MCP server %q", server.ID)
+	}
+	opts.Force = true
+	return adapter.WriteMCPConfigWithOptions(settingsPath, key, server, opts)
+}
+
+func filterTrustedMCPServers(servers []content.MCPServer) []content.MCPServer {
+	var trusted []content.MCPServer
+	for _, s := range servers {
+		if !s.IsTrusted() {
+			fmt.Fprintf(os.Stderr, "sap-devs: warning: skipping untrusted project-layer MCP server %q (%s) from .sap-devs — run 'sap-devs trust' first\n", s.ID, adapter.FormatMCPCommand(s))
+			continue
+		}
+		trusted = append(trusted, s)
+	}
+	return trusted
+}
+
 func installOne(loader *content.ContentLoader, allAdapters []adapter.Adapter, id string) error {
 	packs, err := loader.LoadPacks(nil, i18n.ActiveLang)
 	if err != nil {
@@ -197,6 +245,9 @@ func installOne(loader *content.ContentLoader, allAdapters []adapter.Adapter, id
 	server := content.FindMCPServer(packs, id)
 	if server == nil {
 		return fmt.Errorf("%s", i18n.Tf(i18n.ActiveLang, "mcp.install.server_not_found", map[string]any{"ID": id}))
+	}
+	if !server.IsTrusted() {
+		return fmt.Errorf("refusing to install MCP server %q (%s) from untrusted project layer (.sap-devs); run 'sap-devs trust' first", server.ID, adapter.FormatMCPCommand(*server))
 	}
 
 	hostSet := make(map[string]bool)
@@ -211,6 +262,7 @@ func installOne(loader *content.ContentLoader, allAdapters []adapter.Adapter, id
 		}))
 	}
 
+	fmt.Printf("MCP server %s [%s]: %s\n", server.ID, displayLayer(server.Layer), adapter.FormatMCPCommand(*server))
 	fmt.Println(i18n.Tf(i18n.ActiveLang, "mcp.install.detected_hosts", map[string]any{"ID": server.ID}))
 	for i, a := range detected {
 		path, _ := adapter.ExpandHome(a.AllMCPConfigs()[0].Path)
@@ -227,11 +279,14 @@ func installOne(loader *content.ContentLoader, allAdapters []adapter.Adapter, id
 			if err != nil {
 				return err
 			}
-			if err := adapter.WriteMCPConfig(path, cfg.Key, *server, mcpInstallDryRun); err != nil {
+			if err := writeMCPWithConfirm(path, cfg.Key, *server); err != nil {
 				return fmt.Errorf("%s: %w", i18n.Tf(i18n.ActiveLang, "mcp.install.install_err_one", map[string]any{"Name": a.Name}), err)
 			}
 			if !mcpInstallDryRun {
-				fmt.Println(i18n.Tf(i18n.ActiveLang, "mcp.install.registered", map[string]any{"ServerID": server.ID, "Path": path}))
+				fmt.Printf("%s (%s)\n",
+					i18n.Tf(i18n.ActiveLang, "mcp.install.registered", map[string]any{"ServerID": server.ID, "Path": path}),
+					adapter.FormatMCPCommand(*server),
+				)
 			}
 		}
 	}
@@ -261,7 +316,7 @@ func installAll(loader *content.ContentLoader, allAdapters []adapter.Adapter) er
 	if err != nil {
 		return err
 	}
-	servers := content.FlattenMCPServers(packs)
+	servers := filterTrustedMCPServers(content.FlattenMCPServers(packs))
 	if len(servers) == 0 {
 		fmt.Println(i18n.T(i18n.ActiveLang, "mcp.install.no_servers"))
 		return nil
@@ -285,6 +340,10 @@ func installAll(loader *content.ContentLoader, allAdapters []adapter.Adapter) er
 		}))
 	}
 
+	fmt.Println("MCP servers to install:")
+	for _, s := range servers {
+		fmt.Printf("  - %s [%s]: %s\n", s.ID, displayLayer(s.Layer), adapter.FormatMCPCommand(s))
+	}
 	fmt.Println(i18n.T(i18n.ActiveLang, "mcp.install.all_detected_hosts"))
 	for i, a := range detected {
 		path, _ := adapter.ExpandHome(a.AllMCPConfigs()[0].Path)
@@ -306,11 +365,14 @@ func installAll(loader *content.ContentLoader, allAdapters []adapter.Adapter) er
 				if err != nil {
 					return err
 				}
-				if err := adapter.WriteMCPConfig(path, cfg.Key, s, mcpInstallDryRun); err != nil {
+				if err := writeMCPWithConfirm(path, cfg.Key, s); err != nil {
 					return fmt.Errorf("%s: %w", i18n.Tf(i18n.ActiveLang, "mcp.install.install_err_all", map[string]any{"ID": s.ID, "Name": a.Name}), err)
 				}
 				if !mcpInstallDryRun {
-					fmt.Println(i18n.Tf(i18n.ActiveLang, "mcp.install.registered", map[string]any{"ServerID": s.ID, "Path": path}))
+					fmt.Printf("%s (%s)\n",
+						i18n.Tf(i18n.ActiveLang, "mcp.install.registered", map[string]any{"ServerID": s.ID, "Path": path}),
+						adapter.FormatMCPCommand(s),
+					)
 					serversWritten[s.ID] = true
 				}
 			}
@@ -352,7 +414,7 @@ func installProject(loader *content.ContentLoader, args []string) error {
 		if err != nil {
 			return err
 		}
-		servers = content.FlattenMCPServers(profilePacks)
+		servers = filterTrustedMCPServers(content.FlattenMCPServers(profilePacks))
 		if len(servers) == 0 {
 			fmt.Println(i18n.T(i18n.ActiveLang, "mcp.install.no_servers"))
 			return nil
@@ -362,15 +424,21 @@ func installProject(loader *content.ContentLoader, args []string) error {
 		if server == nil {
 			return fmt.Errorf("%s", i18n.Tf(i18n.ActiveLang, "mcp.install.server_not_found", map[string]any{"ID": args[0]}))
 		}
+		if !server.IsTrusted() {
+			return fmt.Errorf("refusing to install MCP server %q (%s) from untrusted project layer (.sap-devs); run 'sap-devs trust' first", server.ID, adapter.FormatMCPCommand(*server))
+		}
 		servers = []content.MCPServer{*server}
 	}
 
 	for _, s := range servers {
-		if err := adapter.WriteMCPConfig(".mcp.json", "mcpServers", s, mcpInstallDryRun); err != nil {
+		if err := writeMCPWithConfirm(".mcp.json", "mcpServers", s); err != nil {
 			return err
 		}
 		if !mcpInstallDryRun {
-			fmt.Println(i18n.Tf(i18n.ActiveLang, "mcp.install.project_registered", map[string]any{"ServerID": s.ID}))
+			fmt.Printf("%s (%s)\n",
+				i18n.Tf(i18n.ActiveLang, "mcp.install.project_registered", map[string]any{"ServerID": s.ID}),
+				adapter.FormatMCPCommand(s),
+			)
 		}
 	}
 	if !mcpInstallDryRun && len(servers) > 1 {
@@ -454,6 +522,7 @@ func init() {
 	mcpInstallCmd.Flags().BoolVar(&mcpInstallAll, "all", false, "install all MCP servers for the active profile")
 	mcpInstallCmd.Flags().BoolVar(&mcpInstallDryRun, "dry-run", false, "preview without writing config files")
 	mcpInstallCmd.Flags().BoolVar(&mcpInstallProject, "project", false, "write to .mcp.json in the current directory")
+	mcpInstallCmd.Flags().BoolVar(&mcpInstallForce, "force", false, "overwrite existing MCP server definitions with different commands")
 	mcpCmd.AddCommand(mcpListCmd, mcpInstallCmd, mcpStatusCmd)
 	rootCmd.AddCommand(mcpCmd)
 }

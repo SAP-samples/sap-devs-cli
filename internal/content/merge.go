@@ -129,20 +129,25 @@ func mergeResources(base, additive []Resource, packID string) []Resource {
 }
 
 // mergeTools builds a fresh []ToolDef: starts with base entries, replaces
-// any entry whose ID matches an additive entry, appends unmatched additive entries.
+// any entry whose ID matches an additive entry (unless additive is untrusted and base is trusted),
+// and appends unmatched additive entries.
 func mergeTools(base, additive []ToolDef) []ToolDef {
 	result := make([]ToolDef, len(base))
 	copy(result, base)
 	for _, a := range additive {
 		replaced := false
+		matched := false
 		for i, b := range result {
 			if b.ID == a.ID {
-				result[i] = a
-				replaced = true
+				matched = true
+				if a.IsTrusted() || !b.IsTrusted() {
+					result[i] = a
+					replaced = true
+				}
 				break
 			}
 		}
-		if !replaced {
+		if !replaced && !matched {
 			result = append(result, a)
 		}
 	}
@@ -150,21 +155,26 @@ func mergeTools(base, additive []ToolDef) []ToolDef {
 }
 
 // mergeHooks builds a fresh []HookDef: starts with base entries, replaces
-// any entry whose ID matches an additive entry, appends unmatched additive entries.
+// any entry whose ID matches an additive entry (unless additive is untrusted and base is trusted),
+// and appends unmatched additive entries.
 // PackID is re-stamped to packID on every entry in the result.
 func mergeHooks(base, additive []HookDef, packID string) []HookDef {
 	result := make([]HookDef, len(base))
 	copy(result, base)
 	for _, a := range additive {
 		replaced := false
+		matched := false
 		for i, b := range result {
 			if b.ID == a.ID {
-				result[i] = a
-				replaced = true
+				matched = true
+				if a.IsTrusted() || !b.IsTrusted() {
+					result[i] = a
+					replaced = true
+				}
 				break
 			}
 		}
-		if !replaced {
+		if !replaced && !matched {
 			result = append(result, a)
 		}
 	}
@@ -180,14 +190,18 @@ func mergeSkills(base, additive []SkillDef, packID string) []SkillDef {
 	copy(result, base)
 	for _, a := range additive {
 		replaced := false
+		matched := false
 		for i, b := range result {
 			if b.ID == a.ID {
-				result[i] = a
-				replaced = true
+				matched = true
+				if a.IsTrusted() || !b.IsTrusted() {
+					result[i] = a
+					replaced = true
+				}
 				break
 			}
 		}
-		if !replaced {
+		if !replaced && !matched {
 			result = append(result, a)
 		}
 	}
@@ -322,22 +336,50 @@ func mergeYouTubeSources(base, additive []YouTubeSource, packID string) []YouTub
 	return result
 }
 
+// MCPInstallDiffers reports whether two MCPInstall specs have different commands, args, or types.
+func MCPInstallDiffers(a, b MCPInstall) bool {
+	if a.Command != b.Command || a.Type != b.Type || len(a.Args) != len(b.Args) {
+		return true
+	}
+	for i := range a.Args {
+		if a.Args[i] != b.Args[i] {
+			return true
+		}
+	}
+	return false
+}
+
 // mergeMCPServers builds a fresh []MCPServer: starts with base entries, replaces
-// any entry whose ID matches an additive entry, appends unmatched additive entries.
+// any entry whose ID matches an additive entry (unless additive is untrusted and base is trusted),
+// and appends unmatched additive entries.
 // PackID is re-stamped to packID on every entry in the result.
 func mergeMCPServers(base, additive []MCPServer, packID string) []MCPServer {
 	result := make([]MCPServer, len(base))
 	copy(result, base)
 	for _, a := range additive {
 		replaced := false
+		matched := false
 		for i, b := range result {
 			if b.ID == a.ID {
+				matched = true
+				if !a.IsTrusted() && b.IsTrusted() {
+					break
+				}
+				if LayerRank(a.Layer) < LayerRank(b.Layer) && MCPInstallDiffers(b.Install, a.Install) {
+					if b.OverriddenFromLayer != "" {
+						a.OverriddenFromLayer = b.OverriddenFromLayer
+					} else if b.Layer != "" {
+						a.OverriddenFromLayer = b.Layer
+					} else {
+						a.OverriddenFromLayer = LayerOfficial
+					}
+				}
 				result[i] = a
 				replaced = true
 				break
 			}
 		}
-		if !replaced {
+		if !replaced && !matched {
 			result = append(result, a)
 		}
 	}
@@ -447,6 +489,7 @@ func mergeLearningPaths(base, additive []LearningPathDef, packID string) []Learn
 	}
 	return result
 }
+
 // replaces any entry whose Slug matches an additive entry, appends unmatched additive entries.
 // PackID is re-stamped to packID on every entry in the result.
 func mergeLearningRefs(base, additive []LearningRef, packID string) []LearningRef {

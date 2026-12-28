@@ -6,7 +6,17 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+
+	"github.com/SAP-samples/sap-devs-cli/internal/content"
 )
+
+// WriteHookConfigDef validates trust on hook and writes its command entry to settingsPath.
+func WriteHookConfigDef(settingsPath, key string, hook content.HookDef, dryRun bool) error {
+	if !hook.IsTrusted() {
+		return fmt.Errorf("refusing to install hook %q from untrusted project layer (.sap-devs); run 'sap-devs trust' first", hook.ID)
+	}
+	return WriteHookConfig(settingsPath, key, hook.Command, dryRun)
+}
 
 // WriteHookConfig adds a hook command entry to the tool's settings JSON.
 // key is a dot-separated JSON path, e.g. "hooks.SessionStart".

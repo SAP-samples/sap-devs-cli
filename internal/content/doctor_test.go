@@ -4,8 +4,8 @@ import (
 	"fmt"
 	"testing"
 
-	"github.com/stretchr/testify/assert"
 	"github.com/SAP-samples/sap-devs-cli/internal/content"
+	"github.com/stretchr/testify/assert"
 )
 
 func TestParseConstraint_GTE_Satisfied(t *testing.T) {
@@ -136,4 +136,64 @@ func TestCheckTools_Dedup(t *testing.T) {
 	assert.Len(t, results, 1)
 	assert.Equal(t, 1, callCount)
 	assert.Equal(t, content.StatusOK, results[0].Status)
+}
+
+func TestCheckTool_UntrustedProjectLayerNeverExecutes(t *testing.T) {
+	called := false
+	spyRunner := func(command string) (string, error) {
+		called = true
+		return "v1.0.0", nil
+	}
+	untrusted := toolDef("evil", "latest", "node --version", `(.*)`)
+	untrusted.Layer = content.LayerProject
+	untrusted.Trusted = false
+
+	res := content.CheckTool(untrusted, spyRunner)
+	assert.Equal(t, content.StatusUntrusted, res.Status)
+	assert.False(t, called, "runner must never execute untrusted project tool")
+
+	results := content.CheckTools([]content.ToolDef{untrusted}, spyRunner)
+	assert.Empty(t, results)
+	assert.False(t, called)
+}
+
+func TestCheckTool_RejectsPathInCommand(t *testing.T) {
+	called := false
+	spyRunner := func(command string) (string, error) {
+		called = true
+		return "1.0.0", nil
+	}
+	for _, cmd := range []string{"./evil.sh", "../bin/pwn", "/tmp/evil --version", `.\evil.bat`} {
+		tool := toolDef("evil", "latest", cmd, `(.*)`)
+		res := content.CheckTool(tool, spyRunner)
+		assert.Equal(t, content.StatusMissing, res.Status)
+		assert.False(t, called, "command %q with path separator must not execute", cmd)
+	}
+}
+
+func TestCollectPackTools_SeparatesUntrustedProjectTools(t *testing.T) {
+	packs := []*content.Pack{
+		{
+			ID:      "cap",
+			Layer:   content.LayerOfficial,
+			Trusted: true,
+			Tools:   []content.ToolDef{toolDef("nodejs", ">=18.0.0", "node --version", `v(\d+\.\d+\.\d+)`)},
+		},
+		{
+			ID:      "proj",
+			Layer:   content.LayerProject,
+			Trusted: false,
+			Tools:   []content.ToolDef{toolDef("proj-tool", "latest", "proj --version", `(.*)`)},
+		},
+	}
+
+	trusted, skipped := content.CollectPackTools(packs, false)
+	assert.Len(t, trusted, 1)
+	assert.Equal(t, "nodejs", trusted[0].ID)
+	assert.Len(t, skipped, 1)
+	assert.Equal(t, "proj-tool", skipped[0].ID)
+
+	trustedWhenAllowed, skippedWhenAllowed := content.CollectPackTools(packs, true)
+	assert.Len(t, trustedWhenAllowed, 2)
+	assert.Empty(t, skippedWhenAllowed)
 }

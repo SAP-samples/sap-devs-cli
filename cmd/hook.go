@@ -7,12 +7,12 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/spf13/cobra"
 	"github.com/SAP-samples/sap-devs-cli/internal/adapter"
 	"github.com/SAP-samples/sap-devs-cli/internal/config"
 	"github.com/SAP-samples/sap-devs-cli/internal/content"
 	"github.com/SAP-samples/sap-devs-cli/internal/i18n"
 	"github.com/SAP-samples/sap-devs-cli/internal/xdg"
+	"github.com/spf13/cobra"
 )
 
 var hookCmd = &cobra.Command{
@@ -204,6 +204,9 @@ func hookInstallOne(loader *content.ContentLoader, allAdapters []adapter.Adapter
 	if h == nil {
 		return installSkillOne(packs, allAdapters, id)
 	}
+	if !h.IsTrusted() {
+		return fmt.Errorf("refusing to install hook %q (%s) from untrusted project layer (.sap-devs); run 'sap-devs trust' first", h.ID, h.Command)
+	}
 	toolSet := make(map[string]bool)
 	for _, t := range h.Tools {
 		toolSet[t] = true
@@ -212,6 +215,7 @@ func hookInstallOne(loader *content.ContentLoader, allAdapters []adapter.Adapter
 	if len(detected) == 0 {
 		return fmt.Errorf("%s", i18n.Tf(i18n.ActiveLang, "hook.error.no_tools", map[string]any{"ID": id, "Tools": strings.Join(h.Tools, ", ")}))
 	}
+	fmt.Printf("Hook %s [%s] (%s): %s\n", h.ID, displayLayer(h.Layer), h.Event, adapter.ResolveSelfCommand(h.Command))
 	if len(detected) > 1 {
 		fmt.Println(i18n.Tf(i18n.ActiveLang, "hook.detected_header", map[string]any{"ID": id}))
 		for i, a := range detected {
@@ -228,11 +232,14 @@ func hookInstallOne(loader *content.ContentLoader, allAdapters []adapter.Adapter
 		if err != nil {
 			return err
 		}
-		if err := adapter.WriteHookConfig(path, a.HookConfig.Key, h.Command, hookInstallDryRun); err != nil {
+		if err := adapter.WriteHookConfigDef(path, a.HookConfig.Key, *h, hookInstallDryRun); err != nil {
 			return fmt.Errorf("%s", i18n.Tf(i18n.ActiveLang, "hook.error.install", map[string]any{"Name": a.Name, "Err": err}))
 		}
 		if !hookInstallDryRun {
-			fmt.Println(i18n.Tf(i18n.ActiveLang, "hook.install.registered", map[string]any{"ID": h.ID, "Path": path}))
+			fmt.Printf("%s (%s)\n",
+				i18n.Tf(i18n.ActiveLang, "hook.install.registered", map[string]any{"ID": h.ID, "Path": path}),
+				adapter.ResolveSelfCommand(h.Command),
+			)
 		}
 	}
 	return nil
@@ -261,7 +268,14 @@ func hookInstallAll(loader *content.ContentLoader, allAdapters []adapter.Adapter
 	if err != nil {
 		return err
 	}
-	hooks := content.FlattenHooks(packs)
+	var hooks []content.HookDef
+	for _, h := range content.FlattenHooks(packs) {
+		if !h.IsTrusted() {
+			fmt.Fprintf(os.Stderr, "sap-devs: warning: skipping untrusted project-layer hook %q (%s) from .sap-devs — run 'sap-devs trust' first\n", h.ID, h.Command)
+			continue
+		}
+		hooks = append(hooks, h)
+	}
 	if len(hooks) == 0 {
 		return fmt.Errorf("%s", i18n.T(i18n.ActiveLang, "hook.error.no_hooks_profile"))
 	}
@@ -274,6 +288,10 @@ func hookInstallAll(loader *content.ContentLoader, allAdapters []adapter.Adapter
 	detected := detectHookAdapters(allAdapters, toolSet)
 	if len(detected) == 0 {
 		return fmt.Errorf("%s", i18n.T(i18n.ActiveLang, "hook.error.no_tools_profile"))
+	}
+	fmt.Println("Hooks to install:")
+	for _, h := range hooks {
+		fmt.Printf("  - %s [%s] (%s): %s\n", h.ID, displayLayer(h.Layer), h.Event, adapter.ResolveSelfCommand(h.Command))
 	}
 	fmt.Println(i18n.T(i18n.ActiveLang, "hook.detected_header_all"))
 	for i, a := range detected {
@@ -294,11 +312,14 @@ func hookInstallAll(loader *content.ContentLoader, allAdapters []adapter.Adapter
 			if err != nil {
 				return err
 			}
-			if err := adapter.WriteHookConfig(path, a.HookConfig.Key, h.Command, hookInstallDryRun); err != nil {
+			if err := adapter.WriteHookConfigDef(path, a.HookConfig.Key, h, hookInstallDryRun); err != nil {
 				return fmt.Errorf("%s", i18n.Tf(i18n.ActiveLang, "hook.error.install_named", map[string]any{"ID": h.ID, "Name": a.Name, "Err": err}))
 			}
 			if !hookInstallDryRun {
-				fmt.Println(i18n.Tf(i18n.ActiveLang, "hook.install.registered", map[string]any{"ID": h.ID, "Path": path}))
+				fmt.Printf("%s (%s)\n",
+					i18n.Tf(i18n.ActiveLang, "hook.install.registered", map[string]any{"ID": h.ID, "Path": path}),
+					adapter.ResolveSelfCommand(h.Command),
+				)
 				installed++
 			}
 		}
@@ -311,6 +332,10 @@ func hookInstallAll(loader *content.ContentLoader, allAdapters []adapter.Adapter
 	skillAdapters := detectSkillAdapters(allAdapters, nil)
 	skillsInstalled := 0
 	for _, s := range skills {
+		if !s.IsTrusted() {
+			fmt.Fprintf(os.Stderr, "sap-devs: warning: skipping untrusted project-layer skill %q from .sap-devs — run 'sap-devs trust' first\n", s.ID)
+			continue
+		}
 		if s.Content == "" {
 			continue
 		}
@@ -322,7 +347,7 @@ func hookInstallAll(loader *content.ContentLoader, allAdapters []adapter.Adapter
 			if err != nil {
 				return err
 			}
-			if err := adapter.WriteSkillFile(basePath, s.ID, s.Content, hookInstallDryRun); err != nil {
+			if err := adapter.WriteSkillDef(basePath, s, hookInstallDryRun); err != nil {
 				return fmt.Errorf("skill %q: %w", s.ID, err)
 			}
 			if !hookInstallDryRun {
@@ -464,6 +489,9 @@ func installSkillOne(packs []*content.Pack, allAdapters []adapter.Adapter, id st
 	if s == nil {
 		return fmt.Errorf("%s", i18n.Tf(i18n.ActiveLang, "hook.error.not_found", map[string]any{"ID": id}))
 	}
+	if !s.IsTrusted() {
+		return fmt.Errorf("refusing to install skill %q from untrusted project layer (.sap-devs); run 'sap-devs trust' first", s.ID)
+	}
 	if s.Content == "" {
 		return fmt.Errorf("%s", i18n.Tf(i18n.ActiveLang, "skill.error.no_content", map[string]any{"ID": id}))
 	}
@@ -475,6 +503,7 @@ func installSkillOne(packs []*content.Pack, allAdapters []adapter.Adapter, id st
 	if len(detected) == 0 {
 		return fmt.Errorf("%s", i18n.Tf(i18n.ActiveLang, "skill.error.no_tools", map[string]any{"ID": id, "Tools": strings.Join(s.Tools, ", ")}))
 	}
+	fmt.Printf("Skill %s [%s]: %s\n", s.ID, displayLayer(s.Layer), s.File)
 	if len(detected) > 1 {
 		fmt.Println(i18n.Tf(i18n.ActiveLang, "skill.detected_header", map[string]any{"ID": id}))
 		for i, a := range detected {
@@ -491,7 +520,7 @@ func installSkillOne(packs []*content.Pack, allAdapters []adapter.Adapter, id st
 		if err != nil {
 			return err
 		}
-		if err := adapter.WriteSkillFile(basePath, s.ID, s.Content, hookInstallDryRun); err != nil {
+		if err := adapter.WriteSkillDef(basePath, *s, hookInstallDryRun); err != nil {
 			return fmt.Errorf("skill %q: %w", s.ID, err)
 		}
 		if !hookInstallDryRun {

@@ -11,19 +11,20 @@ import (
 
 // Deps holds all dependencies required to construct and operate the MCP server.
 type Deps struct {
-	Packs         []*content.Pack
-	Profile       *content.Profile
-	TutorialIndex []tutorials.TutorialMeta
-	LearningIndex []learning.LearningJourney
-	CacheDir      string
-	ConfigDir     string
-	DataDir       string
-	Version       string
-	Cwd           string
-	CFClient      *cfcli.Client
-	BTPClient     *btpcli.Client
-	CFConfigPath  string
-	HostedClient  *HostedClient
+	Packs          []*content.Pack
+	Profile        *content.Profile
+	TutorialIndex  []tutorials.TutorialMeta
+	LearningIndex  []learning.LearningJourney
+	CacheDir       string
+	ConfigDir      string
+	DataDir        string
+	Version        string
+	Cwd            string
+	ProjectTrusted bool
+	CFClient       *cfcli.Client
+	BTPClient      *btpcli.Client
+	CFConfigPath   string
+	HostedClient   *HostedClient
 }
 
 // NewServer creates a new MCP server with all SAP developer tools registered.
