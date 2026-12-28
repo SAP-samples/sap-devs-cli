@@ -1,12 +1,12 @@
 {
-    "version": "0.0.16",
+    "version": "0.0.17",
     "architecture": {
         "64bit": {
-            "url": "https://github.com/SAP-samples/sap-devs-cli/releases/download/v0.0.16/sap-devs_0.0.16_windows_amd64.zip",
+            "url": "https://github.com/SAP-samples/sap-devs-cli/releases/download/v0.0.17/sap-devs_0.0.17_windows_amd64.zip",
             "bin": [
                 "sap-devs.exe"
             ],
-            "hash": "a4357b88dfb153e73ba765740a66e57cd2e0f787f6a6a6578b3d9e43381e810a"
+            "hash": "876f76da2260fc4c9e11353dc22a191370b2e68467c63efbace461b8effacd59"
         }
     },
     "homepage": "https://github.com/SAP-samples/sap-devs-cli",
